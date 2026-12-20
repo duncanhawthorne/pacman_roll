@@ -1,6 +1,7 @@
 import 'dart:ui';
 
 import 'package:flame/components.dart';
+import 'package:flutter/foundation.dart';
 
 import '../components/base_component.dart';
 import '../custom_game.dart';
@@ -25,6 +26,9 @@ class GameLifecycle extends BaseComponent
 
   /// The stopwatch tracking active play time.
   final Timer stopwatch = Timer(period: double.infinity);
+
+  /// Notifies listeners whenever the game lifecycle resets.
+  final ValueNotifier<int> resetNotifier = ValueNotifier<int>(0);
 
   /// Resets the flag indicating regular items are active.
   void noteThatSomeRegularItemHasStopped() {
@@ -91,6 +95,7 @@ class GameLifecycle extends BaseComponent
       ..pause()
       ..reset();
     _stopwatchStarted = false;
+    resetNotifier.value++;
   }
 
   @override

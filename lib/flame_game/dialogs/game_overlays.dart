@@ -138,16 +138,22 @@ Widget _clockWidget(CustomGame game) {
           left: _clockSpacing,
           right: _clockSpacing,
         ),
-        child: StreamBuilder<int>(
-          stream: Stream<int>.periodic(
-            const Duration(milliseconds: 100),
-            (int _) => (game.session.stopwatchMilliSeconds / 100).round(),
-          ).distinct(),
-          builder: (BuildContext context, AsyncSnapshot<int> snapshot) {
-            final int tenths = snapshot.data ?? 0;
-            return Text(
-              (tenths / 10).toStringAsFixed(1).padLeft(4, " "),
-              style: textStyleBody,
+        child: ValueListenableBuilder<int>(
+          valueListenable: game.lifecycle.resetNotifier,
+          builder: (BuildContext context, int value, Widget? child) {
+            return StreamBuilder<int>(
+              key: ValueKey<int>(value),
+              stream: Stream<int>.periodic(
+                const Duration(milliseconds: 100),
+                (int _) => (game.session.stopwatchMilliSeconds / 100).round(),
+              ).distinct(),
+              builder: (BuildContext context, AsyncSnapshot<int> snapshot) {
+                final int tenths = snapshot.data ?? 0;
+                return Text(
+                  (tenths / 10).toStringAsFixed(1).padLeft(4, " "),
+                  style: textStyleBody,
+                );
+              },
             );
           },
         ),
@@ -170,16 +176,22 @@ Widget _raceProgressWidget(CustomGame game) {
           left: _clockSpacing,
           right: _clockSpacing,
         ),
-        child: StreamBuilder<int>(
-          stream: Stream<int>.periodic(
-            const Duration(milliseconds: 100),
-            (int _) => (getRaceProgress(game.world) * 100).round(),
-          ).distinct(),
-          builder: (BuildContext context, AsyncSnapshot<int> snapshot) {
-            final int hundredths = snapshot.data ?? 0;
-            return Text(
-              (hundredths / 100).toStringAsFixed(2).padLeft(4, " "),
-              style: textStyleBody,
+        child: ValueListenableBuilder<int>(
+          valueListenable: game.lifecycle.resetNotifier,
+          builder: (BuildContext context, int value, Widget? child) {
+            return StreamBuilder<int>(
+              key: ValueKey<int>(value),
+              stream: Stream<int>.periodic(
+                const Duration(milliseconds: 100),
+                (int _) => (getRaceProgress(game.world) * 100).round(),
+              ).distinct(),
+              builder: (BuildContext context, AsyncSnapshot<int> snapshot) {
+                final int hundredths = snapshot.data ?? 0;
+                return Text(
+                  (hundredths / 100).toStringAsFixed(2).padLeft(4, " "),
+                  style: textStyleBody,
+                );
+              },
             );
           },
         ),
