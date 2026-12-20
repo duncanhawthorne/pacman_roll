@@ -67,7 +67,7 @@ class _PacmanPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(CustomPainter oldDelegate) {
-    return false;
+  bool shouldRepaint(_PacmanPainter oldDelegate) {
+    return oldDelegate.mouthSize != mouthSize;
   }
 }

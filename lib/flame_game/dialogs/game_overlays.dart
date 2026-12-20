@@ -95,23 +95,25 @@ Widget _mainMenuButtonWidget(BuildContext context, CustomGame game) {
 }
 
 Widget _livesWidget(BuildContext context, CustomGame game) {
-  return Padding(
-    padding: const EdgeInsets.only(
-      left: _pacmanOuterSpacing,
-      right: _pacmanOuterSpacing,
-    ),
-    child: ValueListenableBuilder<int>(
-      valueListenable: game.session.numberOfDeathsNotifier,
-      builder: (BuildContext context, int value, Widget? child) {
-        return Row(
-          crossAxisAlignment: CrossAxisAlignment.center,
-          spacing: _pacmanSpacing,
-          children: List<Widget>.generate(
-            game.level.infLives ? 1 : game.level.maxAllowedDeaths,
-            (int index) => animatedPacmanIcon(game, index),
-          ),
-        );
-      },
+  return RepaintBoundary(
+    child: Padding(
+      padding: const EdgeInsets.only(
+        left: _pacmanOuterSpacing,
+        right: _pacmanOuterSpacing,
+      ),
+      child: ValueListenableBuilder<int>(
+        valueListenable: game.session.numberOfDeathsNotifier,
+        builder: (BuildContext context, int value, Widget? child) {
+          return Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            spacing: _pacmanSpacing,
+            children: List<Widget>.generate(
+              game.level.infLives ? 1 : game.level.maxAllowedDeaths,
+              (int index) => animatedPacmanIcon(game, index),
+            ),
+          );
+        },
+      ),
     ),
   );
 }
@@ -124,27 +126,31 @@ Widget _infintyWidget(BuildContext context, CustomGame game) {
 
 // ignore: unused_element
 Widget _clockWidget(CustomGame game) {
-  return GestureDetector(
-    onLongPress: () {
-      if (detailedAudioLog) {
-        game.dialogs.toggle(GameScreen.debugDialogKey);
-      }
-    },
-    child: Padding(
-      padding: const EdgeInsets.only(left: _clockSpacing, right: _clockSpacing),
-      child: StreamBuilder<int>(
-        stream: Stream<int>.periodic(
-          const Duration(milliseconds: 100),
-          (int i) => i,
+  return RepaintBoundary(
+    child: GestureDetector(
+      onLongPress: () {
+        if (detailedAudioLog) {
+          game.dialogs.toggle(GameScreen.debugDialogKey);
+        }
+      },
+      child: Padding(
+        padding: const EdgeInsets.only(
+          left: _clockSpacing,
+          right: _clockSpacing,
         ),
-        builder: (BuildContext context, AsyncSnapshot<int> snapshot) {
-          return Text(
-            (game.session.stopwatchMilliSeconds / 1000)
-                .toStringAsFixed(1)
-                .padLeft(4, " "),
-            style: textStyleBody,
-          );
-        },
+        child: StreamBuilder<int>(
+          stream: Stream<int>.periodic(
+            const Duration(milliseconds: 100),
+            (int _) => (game.session.stopwatchMilliSeconds / 100).round(),
+          ).distinct(),
+          builder: (BuildContext context, AsyncSnapshot<int> snapshot) {
+            final int tenths = snapshot.data ?? 0;
+            return Text(
+              (tenths / 10).toStringAsFixed(1).padLeft(4, " "),
+              style: textStyleBody,
+            );
+          },
+        ),
       ),
     ),
   );
@@ -152,25 +158,31 @@ Widget _clockWidget(CustomGame game) {
 
 // ignore: unused_element
 Widget _raceProgressWidget(CustomGame game) {
-  return GestureDetector(
-    onLongPress: () {
-      if (detailedAudioLog) {
-        game.dialogs.toggle(GameScreen.debugDialogKey);
-      }
-    },
-    child: Padding(
-      padding: const EdgeInsets.only(left: _clockSpacing, right: _clockSpacing),
-      child: StreamBuilder<int>(
-        stream: Stream<int>.periodic(
-          const Duration(milliseconds: 100),
-          (int i) => i,
+  return RepaintBoundary(
+    child: GestureDetector(
+      onLongPress: () {
+        if (detailedAudioLog) {
+          game.dialogs.toggle(GameScreen.debugDialogKey);
+        }
+      },
+      child: Padding(
+        padding: const EdgeInsets.only(
+          left: _clockSpacing,
+          right: _clockSpacing,
         ),
-        builder: (BuildContext context, AsyncSnapshot<int> snapshot) {
-          return Text(
-            getRaceProgress(game.world).toStringAsFixed(2).padLeft(4, " "),
-            style: textStyleBody,
-          );
-        },
+        child: StreamBuilder<int>(
+          stream: Stream<int>.periodic(
+            const Duration(milliseconds: 100),
+            (int _) => (getRaceProgress(game.world) * 100).round(),
+          ).distinct(),
+          builder: (BuildContext context, AsyncSnapshot<int> snapshot) {
+            final int hundredths = snapshot.data ?? 0;
+            return Text(
+              (hundredths / 100).toStringAsFixed(2).padLeft(4, " "),
+              style: textStyleBody,
+            );
+          },
+        ),
       ),
     ),
   );

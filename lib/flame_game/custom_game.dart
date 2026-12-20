@@ -158,11 +158,11 @@ class CustomGame extends Forge2DGame<CustomWorld>
   /// Orchestrates a clean state wipe sequence and immediately begins game loops.
   void resetAndStart() {
     reset();
-    start();
+    _startGame();
   }
 
   /// Begins primary gameplay activities, including audio and world updates.
-  void start() {
+  void _startGame() {
     audioController.play(SfxType.startMusic);
     world.start();
   }
@@ -207,7 +207,7 @@ class CustomGame extends Forge2DGame<CustomWorld>
           dialogs.clean();
         }
         if (origState == PlayState.levelChooseScreen) {
-          start();
+          _startGame();
         }
       case PlayState.flourish:
         null;
