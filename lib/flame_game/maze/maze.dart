@@ -41,6 +41,9 @@ class Maze {
   /// The geometric layout of the maze.
   late MazeLayout _layout;
 
+  /// Exposes the geometric layout of the maze.
+  MazeLayout get layout => _layout;
+
   /// Calculated dimensions of the maze based on its layout.
   late MazeDimensions dimensions;
 

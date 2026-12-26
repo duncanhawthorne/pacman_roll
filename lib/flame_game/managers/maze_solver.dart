@@ -1,0 +1,393 @@
+import 'dart:collection';
+import 'dart:math';
+import 'dart:ui';
+
+import 'package:flame/components.dart';
+import 'package:flutter/foundation.dart';
+
+import '../components/base_component.dart';
+import '../components/ghost.dart';
+import '../components/pacman.dart';
+import '../components/pellet.dart';
+import '../components/sprite_character.dart';
+import '../components/super_pellet.dart';
+import '../custom_game.dart';
+import '../custom_world.dart';
+import '../effects/rotate_effect.dart';
+import '../maze/maze.dart';
+import '../maze/maze_layout.dart';
+
+part 'solver/maze_solver_debug.dart';
+part 'solver/maze_solver_grid.dart';
+part 'solver/maze_solver_macro.dart';
+part 'solver/maze_solver_micro.dart';
+
+enum _SolverMode { sweep, reposition, superSeek, stuck }
+
+/// Automated two-layer (Macro + Micro) solver that rotates the maze to collect
+/// all pellets while avoiding ghosts under shared-gravity physics.
+///
+/// Split into logical parts under `solver/`:
+/// - [maze_solver_grid.dart]: Grid cache, coordinate transforms, ghost helpers, BFS.
+/// - [maze_solver_macro.dart]: Macro strategy (where to go: sweep blocks & targets).
+/// - [maze_solver_micro.dart]: Micro strategy (how to rotate: seek & shared-gravity rollout).
+/// - [maze_solver_debug.dart]: Terminal telemetry & visual debug overlays.
+class MazeSolver extends BaseComponent
+    with HasWorldRef<CustomWorld>, HasGameRef<CustomGame> {
+  late final CustomGame game = gameRef;
+  late final CustomWorld world = worldRef;
+
+  /// Toggle to enable/disable the automated solver in debug builds.
+  static const bool enabled = kDebugMode && true;
+
+  @override
+  final int priority = 10;
+
+  static final Paint _arrowShaftPaint = Paint()
+    ..style = PaintingStyle.stroke
+    ..strokeCap = StrokeCap.round;
+
+  static final Paint _arrowHeadPaint = Paint()..style = PaintingStyle.fill;
+
+  // --- Tuning parameters ---
+  static const double _seekAngularSpeed = 4.5; // ~0.70s for 180 deg
+  static const double _evadeAngularSpeed = 6.5; // ~0.48s for 180 deg
+  static const int _ghostAvoidSteps = 4;
+  static const double _perpBrakeGain = 0.28;
+  static const int _lookaheadSteps = 3;
+
+  // --- Micro shared-gravity simulation parameters ---
+  static const int _simSteps = 8;
+  static const double _simDt = 0.09; // 0.72s total horizon
+  static const double _simGravityBlocks = 24.0;
+  static const double _simMaxSpeedBlocks = 26.0;
+  static const double _simGhostRangeBlocks = 14.0;
+  static const int _simMaxGhosts = 8;
+
+  // --- Stuck detection ---
+  static const double _stuckDistanceBlocks = 0.35;
+  static const double _stuckTimeSec = 1.4;
+  static const double _stuckRecoverySec = 0.35;
+  static const double _logIntervalSec = 0.5;
+
+  // --- Grid cache ---
+  int _cachedMazeId = -999;
+  int _rows = 0;
+  int _cols = 0;
+  List<List<bool>> _passable = <List<bool>>[];
+  List<List<int>> _cellDegree = <List<int>>[];
+
+  // --- Runtime state ---
+  double _currentAngle = 0;
+  double _desiredAngle = 0;
+  _SolverMode _mode = _SolverMode.sweep;
+  double _repositionElapsed = 0;
+  double _sweepElapsed = 0;
+  static const double _maxRepositionSec = 1.1;
+  static const double _minSweepBeforeAboveTriggerSec = 1.2;
+  (int, int)? _lastTargetCell;
+  (int, int)? _lastWaypointCell;
+  double _lastPredMinSep = 99.9;
+  int _lastBelowPct = 100;
+  int _lastNextBelowPct = 100;
+  int _lastStepsToTurn = 99;
+  bool _lastWallStopTurn = false;
+  bool _lastFlushActive = false;
+  bool _lastLCornerAnchor = false;
+  int _lastPacQuad = 0;
+  int _lastPacQuadRem = 0;
+  String _lastStrategyTag = 'free';
+  double? _lastMpcStage2Angle;
+  double _lastGhostSpread = 0;
+
+  // --- Velocity & trail tracking ---
+  final Vector2 _lastTickPos = Vector2.zero();
+  final Vector2 _pacVelBlocks = Vector2.zero();
+  double _lastSpeedBlocksPerSec = 0;
+  final Map<Ghost, Vector2> _ghostLastPos = <Ghost, Vector2>{};
+  final Map<Ghost, Vector2> _ghostVelBlocks = <Ghost, Vector2>{};
+  final Queue<((int, int), double)> _recentTrail =
+      Queue<((int, int), double)>();
+  double _elapsedSec = 0;
+
+  // --- Stuck detection ---
+  final Vector2 _lastProgressPos = Vector2.zero();
+  double _stuckElapsed = 0;
+  double _recoveryRemaining = 0;
+  double _recoveryAngle = 0;
+
+  // --- Locked safe pellet blocks (primary + secondary non-overlapping routes) ---
+  final List<(int, int)> _lockedBlockCells = <(int, int)>[];
+  double _primaryBlockWeight = 20.0;
+  final List<(int, int)> _secondaryBlockCells = <(int, int)>[];
+  double _secondaryBlockWeight = 14.0;
+  double _lastBlockPlanSec = -10.0;
+  static const double _blockReplanSec = 0.5;
+
+  // --- Telemetry ---
+  double _logTimer = 0;
+  int _initialPellets = 0;
+  int _lastDeaths = 0;
+  bool _reportedEnd = false;
+
+  static const List<(int, int)> _dirs = <(int, int)>[
+    (-1, 0),
+    (1, 0),
+    (0, -1),
+    (0, 1),
+  ];
+
+  @override
+  Future<void> reset() async {
+    _currentAngle = 0;
+    _desiredAngle = 0;
+    _mode = _SolverMode.sweep;
+    _repositionElapsed = 0;
+    _sweepElapsed = 0;
+    _lastTargetCell = null;
+    _lastWaypointCell = null;
+    _lockedBlockCells.clear();
+    _secondaryBlockCells.clear();
+    _lastBlockPlanSec = -10.0;
+    _lastPredMinSep = 99.9;
+    _lastStepsToTurn = 99;
+    _lastStrategyTag = 'free';
+    _lastMpcStage2Angle = null;
+    _lastGhostSpread = 0;
+    _lastTickPos.setZero();
+    _pacVelBlocks.setZero();
+    _lastSpeedBlocksPerSec = 0;
+    _ghostLastPos.clear();
+    _ghostVelBlocks.clear();
+    _recentTrail.clear();
+    _elapsedSec = 0;
+    _lastProgressPos.setZero();
+    _stuckElapsed = 0;
+    _recoveryRemaining = 0;
+    _recoveryAngle = 0;
+    _logTimer = 0;
+    _initialPellets = 0;
+    _lastDeaths = 0;
+    _reportedEnd = false;
+  }
+
+  @override
+  void render(Canvas canvas) {
+    super.render(canvas);
+    if (!enabled) return;
+    _renderDebugOverlay(canvas);
+  }
+
+  @override
+  void update(double dt) {
+    super.update(dt);
+    if (!enabled) return;
+    if (!game.isLive || game.playState != PlayState.gaming) return;
+
+    _ensureGridCache();
+    _elapsedSec += dt;
+    if (_initialPellets == 0) {
+      _initialPellets = world.pellets.pelletsRemainingNotifier.value;
+    }
+
+    // Report win/loss once.
+    if (game.session.isWonOrLost) {
+      if (!_reportedEnd) {
+        _reportedEnd = true;
+        final String evt = world.pellets.winState ? 'WIN' : 'LOSE';
+        final Vector2 pos = world.pacmans.pacmanList.isNotEmpty
+            ? world.pacmans.pacmanList.first.position
+            : Vector2.zero();
+        _log('EVT=$evt', pacPos: pos, ghostCount: 0, ghostsStr: '-');
+      }
+      return;
+    }
+
+    if (world.pacmans.pacmanList.isEmpty) return;
+    final Pacman pac = world.pacmans.pacmanList.first;
+    final double bw = maze.dimensions.blockWidth;
+    if (dt > 0 && !_lastTickPos.isZero()) {
+      final double vx = (pac.position.x - _lastTickPos.x) / bw / dt;
+      final double vy = (pac.position.y - _lastTickPos.y) / bw / dt;
+      _pacVelBlocks.setValues(
+        _pacVelBlocks.x * 0.6 + vx * 0.4,
+        _pacVelBlocks.y * 0.6 + vy * 0.4,
+      );
+      _lastSpeedBlocksPerSec = _pacVelBlocks.length;
+    }
+    _lastTickPos.setFrom(pac.position);
+
+    final (int, int) rawPacCell = _worldToCell(pac.position);
+    final (int, int) pacCell = _nearestPassable(rawPacCell.$1, rawPacCell.$2);
+
+    // Record recent trail (last 3.0s) for homing-ghost wake avoidance.
+    if (_recentTrail.isEmpty || _recentTrail.last.$1 != pacCell) {
+      _recentTrail.addLast((pacCell, _elapsedSec));
+    }
+    while (_recentTrail.isNotEmpty &&
+        _elapsedSec - _recentTrail.first.$2 > 3.0) {
+      _recentTrail.removeFirst();
+    }
+
+    final List<Ghost> dangerGhosts = _dangerousGhosts();
+    _updateGhostVelocities(dangerGhosts, dt);
+    _lastBelowPct = _computeBelowPct(pac.position, dangerGhosts, _currentAngle);
+
+    final List<List<int>> ghostDist = _computeGhostDistGrid(dangerGhosts);
+    final int gSteps = ghostDist[pacCell.$1][pacCell.$2];
+
+    String getGhostsStr() {
+      final ({List<List<int>> dist, List<List<(int, int)?>> parent}) pacBfs =
+          _runBfs(pacCell, ghostDist, minSafeGhostDist: -1);
+      return _formatAllGhosts(dangerGhosts, pacBfs.dist);
+    }
+
+    // Detect death event and sync angle after respawn flourish.
+    final int deaths = game.session.numberOfDeathsNotifier.value;
+    if (deaths > _lastDeaths) {
+      _lastDeaths = deaths;
+      _log(
+        'EVT=DEATH',
+        pacPos: pac.position,
+        ghostCount: dangerGhosts.length,
+        ghostsStr: getGhostsStr(),
+      );
+      _currentAngle = 0;
+      _desiredAngle = 0;
+      _pacVelBlocks.setZero();
+      _recentTrail.clear();
+      _stuckElapsed = 0;
+      _recoveryRemaining = 0;
+    }
+
+    if (pac.current == CharacterState.dead ||
+        pac.current == CharacterState.spawning) {
+      _currentAngle = 0;
+      return;
+    }
+
+    // Stuck detection: only run blind stuck-recovery nudge when no ghost is
+    // within 5 steps; otherwise let _chooseMicroAngle handle it with full
+    // ghost avoidance.
+    if (_recoveryRemaining > 0 && gSteps > 5) {
+      _recoveryRemaining -= dt;
+      _desiredAngle = _recoveryAngle;
+      _mode = _SolverMode.stuck;
+    } else {
+      _recoveryRemaining = 0;
+      if (gSteps > 5 &&
+          pac.position.distanceTo(_lastProgressPos) <
+              _stuckDistanceBlocks * bw) {
+        _stuckElapsed += dt;
+        if (_stuckElapsed >= _stuckTimeSec) {
+          _stuckElapsed = 0;
+          // Pick a recovery angle that moves away from the ghost spawn point
+          // (or nearest ghost), never into it.
+          final Vector2 hazardPos =
+              (game.level.multipleSpawningGhosts && !game.level.homingGhosts)
+              ? maze.dimensions.ghostStart
+              : (dangerGhosts.isNotEmpty
+                    ? dangerGhosts.first.position
+                    : Vector2.zero());
+          final double awayAngle = atan2(
+            -(pac.position.x - hazardPos.x),
+            pac.position.y - hazardPos.y,
+          );
+          final double opt1 = smallAngle(_currentAngle + pi / 2);
+          final double opt2 = smallAngle(_currentAngle - pi / 2);
+          final double opt3 = smallAngle(_currentAngle + pi);
+          double bestRec = opt1;
+          double bestDiff = smallAngle(opt1 - awayAngle).abs();
+          for (final double opt in <double>[opt2, opt3]) {
+            final double d = smallAngle(opt - awayAngle).abs();
+            if (d < bestDiff) {
+              bestDiff = d;
+              bestRec = opt;
+            }
+          }
+          _recoveryAngle = bestRec;
+          _recoveryRemaining = _stuckRecoverySec;
+          _mode = _SolverMode.stuck;
+          _log(
+            'EVT=STUCK',
+            pacPos: pac.position,
+            ghostCount: dangerGhosts.length,
+            ghostsStr: getGhostsStr(),
+          );
+        }
+      } else {
+        _lastProgressPos.setFrom(pac.position);
+        _stuckElapsed = 0;
+      }
+
+      if (_recoveryRemaining <= 0) {
+        // 1. MACRO LAYER: Choose best pellet target & lookahead waypoint.
+        final ({
+          (int, int) target,
+          (int, int) waypoint,
+          bool isSuper,
+          int stepsToTurn,
+          bool doubleTurnAhead,
+          double? nextLegAngle,
+          bool wallStopTurn,
+        })?
+        macro = _chooseMacroTarget(
+          pac,
+          pacCell,
+          ghostDist,
+          dangerGhosts.length,
+        );
+
+        if (macro != null) {
+          _lastTargetCell = macro.target;
+          _lastWaypointCell = macro.waypoint;
+          _lastStepsToTurn = macro.stepsToTurn;
+          _lastWallStopTurn = macro.wallStopTurn;
+          final bool earlySprint = dangerGhosts.length <= 6 && gSteps >= 7;
+          final double seekAngle = _computeSeekAngle(
+            pac.position,
+            macro.waypoint,
+            stepsToTurn: macro.stepsToTurn,
+            doubleTurnAhead: macro.doubleTurnAhead,
+            nextLegAngle: macro.nextLegAngle,
+            wallStopTurn: macro.wallStopTurn,
+            earlySprint: earlySprint,
+          );
+
+          // 2. MICRO LAYER: Two-mode control (sweep vs reposition).
+          _desiredAngle = _chooseMicroAngle(
+            pac: pac,
+            waypoint: macro.waypoint,
+            seekAngle: seekAngle,
+            isSuper: macro.isSuper,
+            gSteps: gSteps,
+            dt: dt,
+            dangerGhosts: dangerGhosts,
+          );
+        }
+      }
+    }
+
+    // Smoothly rotate toward desired angle.
+    final double maxSpeed = _mode == _SolverMode.reposition
+        ? _evadeAngularSpeed
+        : _seekAngularSpeed;
+    final double diff = smallAngle(_desiredAngle - _currentAngle);
+    final double maxStep = maxSpeed * dt;
+    final double step = diff.clamp(-maxStep, maxStep);
+    _currentAngle = smallAngle(_currentAngle + step);
+    world.dragRotate.setMazeAngle(_currentAngle);
+
+    // Periodic compact telemetry.
+    _logTimer += dt;
+    if (_logTimer >= _logIntervalSec) {
+      _logTimer = 0;
+      _log(
+        'TICK',
+        pacPos: pac.position,
+        ghostCount: dangerGhosts.length,
+        ghostsStr: getGhostsStr(),
+      );
+    }
+  }
+}

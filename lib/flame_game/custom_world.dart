@@ -16,6 +16,7 @@ import 'custom_game.dart';
 import 'managers/death_reset.dart';
 import 'managers/drag_rotation.dart';
 import 'managers/engine_auto_pauser.dart';
+import 'managers/maze_solver.dart';
 import 'managers/mouse_move.dart';
 
 /// The game world responsible for managing the lifecycle, physics, and hierarchy
@@ -94,6 +95,9 @@ class CustomWorld extends Forge2DWorld
   /// Handler for mouse move maze rotation gestures.
   late final MouseMove mouseMove = MouseMove();
 
+  /// Automated maze solver for iterative testing/debugging.
+  final MazeSolver mazeSolver = MazeSolver();
+
   /// Resets the game state for all managed wrappers.
   ///
   /// If [firstRun] is true, the reset cycle is skipped, as components are
@@ -138,6 +142,7 @@ class CustomWorld extends Forge2DWorld
       game.lifecycle,
       game.playback,
       game.dialogs,
+      mazeSolver,
     ]);
 
     /// Optimization: Nesting wrappers inside [_noEvents] keeps the flat count
