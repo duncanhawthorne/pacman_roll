@@ -60,7 +60,9 @@ extension _MazeSolverMicro on MazeSolver {
     //    immediately pivot down the perpendicular leg without slow braking.
     // 2. Mid-corridor gap (`wallStopTurn == false`): no wall to stop us, so
     //    brake early using `nextLegAngle` + counter-thrust opposite `u`.
-    final double cruiseLimit = earlySprint ? 18.0 : 9.0;
+    final double cruiseLimit = _lastMacroPhase == 'end'
+        ? 6.5
+        : (earlySprint ? 18.0 : 9.0);
     if (nextLegAngle != null && wallStopTurn) {
       final double nlx = -sin(nextLegAngle);
       final double nly = cos(nextLegAngle);
@@ -112,6 +114,51 @@ extension _MazeSolverMicro on MazeSolver {
       }
     }
 
+    // General corridor ghost-herding tilt (all directions & orientations):
+    // when sweeping along any straight corridor (horizontal or vertical), bias
+    // gravity ~25 deg perpendicular to the corridor toward the ghost pack so
+    // ghosts continuously drain away while Pacman rolls along the corridor.
+    // Supported by a side wall OR skimming over side openings at speed
+    // (vDotU >= 5.0) prevents Pacman from falling into perpendicular shafts.
+    if (stepsToTurn > 2) {
+      final double nx = -uy;
+      final double ny = ux;
+      double herdSign = 0.0;
+      final List<Ghost> activeGhosts = _dangerousGhosts();
+      if (activeGhosts.isNotEmpty) {
+        double gxSum = 0;
+        double gySum = 0;
+        for (final Ghost g in activeGhosts) {
+          gxSum += g.position.x - pacPos.x;
+          gySum += g.position.y - pacPos.y;
+        }
+        final double perpDot = gxSum * nx + gySum * ny;
+        if (perpDot.abs() > 1e-2) {
+          herdSign = perpDot.sign;
+        }
+      } else if (ux.abs() > 0.8) {
+        final double targetY = _lastMacroPhase == 'bot' ? -1.0 : 1.0;
+        herdSign = (targetY * ny).sign;
+      }
+
+      if (herdSign != 0.0) {
+        final double herdX = nx * herdSign;
+        final double herdY = ny * herdSign;
+        final (int pr, int pc) = _worldToCell(pacPos);
+        final int wallR = pr + herdY.round();
+        final int wallC = (pc + herdX.round() + _cols) % _cols;
+        final bool supportedByWall =
+            wallR < 0 || wallR >= _rows || !_passable[wallR][wallC];
+        if (supportedByWall) {
+          steerX += herdX * 0.48;
+          steerY += herdY * 0.48;
+        } else if (vDotU >= 5.0) {
+          steerX += herdX * 0.38;
+          steerY += herdY * 0.38;
+        }
+      }
+    }
+
     return atan2(-steerX, steerY);
   }
 
@@ -127,11 +174,15 @@ extension _MazeSolverMicro on MazeSolver {
     required List<Ghost> dangerGhosts,
   }) {
     final double bw = maze.dimensions.blockWidth;
+    _lastSeekAngle = seekAngle;
 
     // Collect closest landed/active ghosts within simulation range.
-    // Flying (spawning) ghosts are ignored until they land on the maze.
-    final List<({double r, double c, double vx, double vy})> simGhosts =
-        <({double r, double c, double vx, double vy})>[];
+    // Flying (spawning) ghosts are tracked with isSpawning=true so the rollout
+    // keeps them stationary at their landing cell (they ignore maze gravity
+    // until they land).
+    final List<({double r, double c, double vx, double vy, bool isSpawning})>
+    simGhosts =
+        <({double r, double c, double vx, double vy, bool isSpawning})>[];
     final List<(Ghost, double)> nearby = <(Ghost, double)>[];
     for (final Ghost g in dangerGhosts) {
       final double dBlocks = pac.position.distanceTo(g.position) / bw;
@@ -143,7 +194,23 @@ extension _MazeSolverMicro on MazeSolver {
     for (final (Ghost g, _) in nearby.take(MazeSolver._simMaxGhosts)) {
       final (double gr, double gc) = _worldToGridFloat(g.position);
       final Vector2? gv = _ghostVelBlocks[g];
-      simGhosts.add((r: gr, c: gc, vx: gv?.x ?? 0, vy: gv?.y ?? 0));
+      simGhosts.add((
+        r: gr,
+        c: gc,
+        vx: gv?.x ?? 0,
+        vy: gv?.y ?? 0,
+        isSpawning: false,
+      ));
+    }
+    // Also treat landing positions of currently flying/spawning ghosts as
+    // static hazards in the rollout so Pacman immediately vacates the landing
+    // cell instead of assuming gravity will slide the flying ghost away.
+    for (final Vector2 spnTarget in _spawningGhostTargets()) {
+      final double dBlocks = pac.position.distanceTo(spnTarget) / bw;
+      if (dBlocks <= MazeSolver._simGhostRangeBlocks) {
+        final (double sr, double sc) = _worldToGridFloat(spnTarget);
+        simGhosts.add((r: sr, c: sc, vx: 0, vy: 0, isSpawning: true));
+      }
     }
 
     // On non-homing spawner levels, always avoid the exact fixed ghost spawn
@@ -160,7 +227,11 @@ extension _MazeSolverMicro on MazeSolver {
       _lastGhostSpread = 0;
       _lastMpcStage2Angle = null;
       _lastFlushActive = false;
+      _lastHighGroundActive = false;
       _lastLCornerAnchor = false;
+      _lastEmergencyEvade = false;
+      _evadeCommitRemaining = 0;
+      _lastMicroReason = 'clear';
       _repositionElapsed = 0;
       _mode = isSuper ? _SolverMode.superSeek : _SolverMode.sweep;
       return seekAngle;
@@ -198,13 +269,15 @@ extension _MazeSolverMicro on MazeSolver {
     if (simGhosts.length >= 2) {
       double meanR = 0;
       double meanC = 0;
-      for (final ({double r, double c, double vx, double vy}) g in simGhosts) {
+      for (final ({double r, double c, double vx, double vy, bool isSpawning}) g
+          in simGhosts) {
         meanR += g.r;
         meanC += g.c;
       }
       meanR /= simGhosts.length;
       meanC /= simGhosts.length;
-      for (final ({double r, double c, double vx, double vy}) g in simGhosts) {
+      for (final ({double r, double c, double vx, double vy, bool isSpawning}) g
+          in simGhosts) {
         initSpread += sqrt(
           (g.r - meanR) * (g.r - meanR) + (g.c - meanC) * (g.c - meanC),
         );
@@ -217,9 +290,13 @@ extension _MazeSolverMicro on MazeSolver {
     ({
       double score,
       double minSep,
+      double endMinSep,
+      bool minSepFromSpawning,
       double nextSeekBelowRatio,
       double combinedBelowRatio,
       bool tacticalLCorner,
+      int endExits,
+      int stage1BlockedSteps,
     })
     evalRollout(double firstAngle, double secondAngle) {
       final double off = smallAngle(firstAngle - seekAngle);
@@ -247,8 +324,10 @@ extension _MazeSolverMicro on MazeSolver {
       );
 
       double minSep = 99.9;
+      bool minSepFromSpawning = false;
       int pinnedGhosts = 0;
       int pacBlockedSteps = 0;
+      int stage1BlockedSteps = 0;
       int pacLCornerSteps = 0;
       double simAngle = _currentAngle;
       final int halfSteps = MazeSolver._simSteps ~/ 2;
@@ -300,35 +379,40 @@ extension _MazeSolverMicro on MazeSolver {
         }
         if ((pc - prevPc).abs() + (pr - prevPr).abs() < 0.08) {
           pacBlockedSteps++;
+          if (s < halfSteps) {
+            stage1BlockedSteps++;
+          }
         }
 
         for (int i = 0; i < nG; i++) {
-          gvx[i] = (gvx[i] + stepGx * MazeSolver._simDt).clamp(
-            -MazeSolver._simMaxSpeedBlocks,
-            MazeSolver._simMaxSpeedBlocks,
-          );
-          gvy[i] = (gvy[i] + stepGy * MazeSolver._simDt).clamp(
-            -MazeSolver._simMaxSpeedBlocks,
-            MazeSolver._simMaxSpeedBlocks,
-          );
-          final double nextGc = gc[i] + gvx[i] * MazeSolver._simDt;
-          bool blockedX = false;
-          if (_isGridFloatPassable(gr[i], nextGc)) {
-            gc[i] = nextGc;
-          } else {
-            gvx[i] = 0;
-            blockedX = true;
-          }
-          final double nextGr = gr[i] + gvy[i] * MazeSolver._simDt;
-          bool blockedY = false;
-          if (_isGridFloatPassable(nextGr, gc[i])) {
-            gr[i] = nextGr;
-          } else {
-            gvy[i] = 0;
-            blockedY = true;
-          }
-          if (s == MazeSolver._simSteps - 1 && blockedX && blockedY) {
-            pinnedGhosts++;
+          if (!simGhosts[i].isSpawning) {
+            gvx[i] = (gvx[i] + stepGx * MazeSolver._simDt).clamp(
+              -MazeSolver._simMaxSpeedBlocks,
+              MazeSolver._simMaxSpeedBlocks,
+            );
+            gvy[i] = (gvy[i] + stepGy * MazeSolver._simDt).clamp(
+              -MazeSolver._simMaxSpeedBlocks,
+              MazeSolver._simMaxSpeedBlocks,
+            );
+            final double nextGc = gc[i] + gvx[i] * MazeSolver._simDt;
+            bool blockedX = false;
+            if (_isGridFloatPassable(gr[i], nextGc)) {
+              gc[i] = nextGc;
+            } else {
+              gvx[i] = 0;
+              blockedX = true;
+            }
+            final double nextGr = gr[i] + gvy[i] * MazeSolver._simDt;
+            bool blockedY = false;
+            if (_isGridFloatPassable(nextGr, gc[i])) {
+              gr[i] = nextGr;
+            } else {
+              gvy[i] = 0;
+              blockedY = true;
+            }
+            if (s == MazeSolver._simSteps - 1 && blockedX && blockedY) {
+              pinnedGhosts++;
+            }
           }
 
           final double dr = pr - gr[i];
@@ -350,12 +434,22 @@ extension _MazeSolverMicro on MazeSolver {
               final double velClosing =
                   (gvx[i] - pvx) * dc + (gvy[i] - pvy) * dr;
               if (gravToward > 0 || velClosing > 0.5) {
-                sep = max(0.2, sep - 0.75);
+                final double speedExtra = velClosing > 2.0
+                    ? velClosing * 0.12
+                    : 0.0;
+                sep = max(0.2, sep - (0.75 + speedExtra));
               }
             }
           }
-          if (sep < minSep) {
-            minSep = sep;
+          // For flying/spawning ghosts, only measure minSep on the second half
+          // of the rollout (when they are actually about to land). Measuring at
+          // s=0 makes every escape angle look equally fatal (minSep=0) when
+          // Pacman starts on top of the landing cell.
+          if (!simGhosts[i].isSpawning || s >= halfSteps) {
+            if (sep < minSep) {
+              minSep = sep;
+              minSepFromSpawning = simGhosts[i].isSpawning;
+            }
           }
         }
 
@@ -416,14 +510,36 @@ extension _MazeSolverMicro on MazeSolver {
         }
       }
 
+      double endMinSep = 99.9;
+      for (int i = 0; i < nG; i++) {
+        final double dr = pr - gr[i];
+        final double dc = pc - gc[i];
+        double sep = sqrt(dr * dr + dc * dc);
+        if (sep < 5.0 &&
+            !_isGridFloatPassable((pr + gr[i]) * 0.5, (pc + gc[i]) * 0.5)) {
+          sep += 4.0;
+        }
+        if (sep < endMinSep) {
+          endMinSep = sep;
+        }
+      }
+
       double score = 0;
       final double closePenalty = gSteps <= 5 ? 140.0 : 75.0;
       if (minSep < 2.2) {
         score -= 1200.0 * (2.2 - minSep);
+        // Strong escape gradient: when already close, maximizing final
+        // separation is the #1 priority (prevents stalling at minSep=0).
+        if (endMinSep < 99.0) {
+          score += min(endMinSep, 6.0) * 180.0;
+        }
       } else if (minSep < 4.5) {
         score -= closePenalty * (4.5 - minSep);
       } else {
         score += min(minSep, 8.0) * 6.0;
+      }
+      if (endMinSep < 99.0) {
+        score += min(endMinSep, 8.0) * 35.0;
       }
 
       for (int i = 0; i < nG; i++) {
@@ -464,17 +580,39 @@ extension _MazeSolverMicro on MazeSolver {
         score += (initSpread - endSpread).clamp(-2.0, 2.0) * 4.0;
       }
 
-      final double belowWeight = minSep < 3.5 ? 0.25 : 1.0;
+      // Emergency Evade vs High-Ground split: when minSep < 2.2, focus 100%
+      // on escape distance & open exits instead of belowRatio.
+      final double belowWeight = minSep < 2.2
+          ? 0.0
+          : (minSep < 3.5 ? 0.25 : 1.0);
       score += candBelowRatio * 14.0 * belowWeight;
       score += nextSeekBelowRatio * 14.0 * belowWeight;
       score += aboveGhostsScore * 14.0 * belowWeight;
 
+      // Topological dead-end / pocket awareness: when evading or close to
+      // ghosts, reward reaching multi-exit junctions (degree >= 3) and
+      // penalize rolling into dead-end pockets (degree <= 1).
+      final int endR = pr.round().clamp(0, _rows - 1);
+      final int endC = (pc.round() % _cols + _cols) % _cols;
+      final int endExits = _cellDegree[endR][endC];
+      if (minSep < 4.5) {
+        if (endExits <= 1) {
+          score -= 45.0;
+        } else if (endExits >= 3) {
+          score += 18.0;
+        }
+      }
+
       // Tactical L-corner anchor: if Pacman is safely pinned into an L-corner
       // (walled on both X and Y) while ghosts are falling/sliding further below
       // Pacman, waive the wall-pinning penalty and reward herding the ghosts
-      // into position without moving Pacman.
+      // into position without moving Pacman. Disabled on homing-ghost levels
+      // because staying stationary guarantees a ghost spawns on top of Pacman.
       bool tacticalLCorner = false;
-      if (pacLCornerSteps >= 3 && minSep >= 3.0 && nG > 0) {
+      if (!game.level.homingGhosts &&
+          pacLCornerSteps >= 3 &&
+          minSep >= 3.0 &&
+          nG > 0) {
         final double seekGx = -sin(seekAngle);
         final double seekGy = cos(seekAngle);
         double ghostDropGain = 0;
@@ -497,9 +635,20 @@ extension _MazeSolverMicro on MazeSolver {
       }
 
       if (!tacticalLCorner) {
-        score -= pacBlockedSteps * 25.0;
+        final double blockPenalty = game.level.homingGhosts ? 45.0 : 25.0;
+        score -= pacBlockedSteps * blockPenalty;
         if (pacBlockedSteps >= MazeSolver._simSteps - 1) {
-          score -= 80.0;
+          score -= game.level.homingGhosts ? 140.0 : 80.0;
+        }
+        // Stall-breaker: if Pacman is already nearly stationary, strongly
+        // penalize angles that keep it pinned against a wall.
+        if (_lastSpeedBlocksPerSec < 1.2 && pacBlockedSteps >= 4) {
+          score -= 60.0;
+        }
+        // Prevent 2-stage MPC procrastination: never pick a stage-1 angle
+        // that stalls against a wall hoping stage-2 will escape later.
+        if (firstAngle != secondAngle && stage1BlockedSteps >= 3) {
+          score -= 400.0;
         }
       }
       score += min(pinnedGhosts, 6) * 3.0;
@@ -533,10 +682,20 @@ extension _MazeSolverMicro on MazeSolver {
       return (
         score: score,
         minSep: minSep,
+        endMinSep: endMinSep,
+        minSepFromSpawning: minSepFromSpawning,
         nextSeekBelowRatio: nextSeekBelowRatio,
         combinedBelowRatio: combinedBelowRatio,
         tacticalLCorner: tacticalLCorner,
+        endExits: endExits,
+        stage1BlockedSteps: stage1BlockedSteps,
       );
+    }
+
+    final double hungerSec = _elapsedSec - _lastPelletEatSec;
+    final bool hungry = hungerSec >= 2.5;
+    if (_evadeCommitRemaining > 0) {
+      _evadeCommitRemaining = max(0.0, _evadeCommitRemaining - dt);
     }
 
     double bestAngle = seekAngle;
@@ -544,6 +703,8 @@ extension _MazeSolverMicro on MazeSolver {
     double bestScore = -1e12;
     double bestMinSep = 99.9;
     bool bestTacticalLCorner = false;
+    int bestEndExits = 2;
+    int bestStage1Blocked = 0;
     final List<(double, double)> stage1Scored = <(double, double)>[];
 
     for (int candIdx = 0; candIdx < candidateAngles.length; candIdx++) {
@@ -551,9 +712,13 @@ extension _MazeSolverMicro on MazeSolver {
       final ({
         double score,
         double minSep,
+        double endMinSep,
+        bool minSepFromSpawning,
         double nextSeekBelowRatio,
         double combinedBelowRatio,
         bool tacticalLCorner,
+        int endExits,
+        int stage1BlockedSteps,
       })
       r = evalRollout(candAngle, candAngle);
 
@@ -564,16 +729,24 @@ extension _MazeSolverMicro on MazeSolver {
         final bool finalFinish = remCount <= 3;
         final bool endgame = remCount <= 10;
         final bool currentlyRepositioning = _mode == _SolverMode.reposition;
+        // If the only close hazard is a flying/spawning ghost that seekAngle
+        // is already moving well clear of without passing right through it,
+        // don't interrupt the pellet sweep.
+        final bool spawningAlreadyCleared =
+            r.minSepFromSpawning && r.minSep >= 1.5 && r.endMinSep >= 2.8;
         if (!currentlyRepositioning) {
           _sweepElapsed += dt;
           final double speedMargin = _lastSpeedBlocksPerSec * 0.22;
-          final bool dangerClose = finalFinish
-              ? (gSteps <= 2 || r.minSep < 1.8)
-              : (endgame
-                    ? (gSteps <= 4 || r.minSep < (2.4 + speedMargin))
-                    : (gSteps <= 4 || r.minSep < (2.6 + speedMargin)));
+          final bool dangerClose =
+              !spawningAlreadyCleared &&
+              (finalFinish
+                  ? (gSteps <= 2 || r.minSep < 1.8)
+                  : (endgame
+                        ? (gSteps <= 4 || r.minSep < (2.4 + speedMargin))
+                        : (gSteps <= 4 || r.minSep < (2.6 + speedMargin))));
           final bool ghostsAboveDanger =
               !endgame &&
+              !hungry &&
               _sweepElapsed >= MazeSolver._minSweepBeforeAboveTriggerSec &&
               gSteps <= 6 &&
               r.combinedBelowRatio < 0.5 &&
@@ -583,6 +756,7 @@ extension _MazeSolverMicro on MazeSolver {
           // below before sweeping into the region.
           final bool flushNeeded =
               !endgame &&
+              !hungry &&
               !game.level.homingGhosts &&
               dangerGhosts.length >= 12 &&
               _sweepElapsed >= 1.5 &&
@@ -593,7 +767,13 @@ extension _MazeSolverMicro on MazeSolver {
             _lastPredMinSep = r.minSep;
             _lastMpcStage2Angle = null;
             _lastFlushActive = false;
+            _lastHighGroundActive = false;
             _lastLCornerAnchor = false;
+            _lastEmergencyEvade = false;
+            _lastEscapeExits = r.endExits;
+            _lastStage1Blocked = r.stage1BlockedSteps;
+            _evadeCommitRemaining = 0;
+            _lastMicroReason = 'sweep';
             _repositionElapsed = 0;
             _mode = isSuper ? _SolverMode.superSeek : _SolverMode.sweep;
             return seekAngle;
@@ -601,31 +781,76 @@ extension _MazeSolverMicro on MazeSolver {
           final bool fromStuck = _mode == _SolverMode.stuck;
           _mode = _SolverMode.reposition;
           _lastFlushActive = flushNeeded && !dangerClose;
+          _lastHighGroundActive =
+              !dangerClose && (ghostsAboveDanger || flushNeeded);
+          _lastEmergencyEvade = dangerClose && r.minSep < 2.2;
+          _lastMicroReason = dangerClose
+              ? (r.minSepFromSpawning ? 'spn' : 'close')
+              : (flushNeeded ? 'flush' : 'above');
           if (!fromStuck) {
             _repositionElapsed = 0;
           }
           _sweepElapsed = 0;
         } else {
           _repositionElapsed += dt;
-          final bool clearlySafe = endgame
-              ? (r.minSep >= 3.2 && gSteps >= 4)
-              : (r.minSep >= 4.5 && gSteps >= 6);
+          final bool clearlySafe =
+              spawningAlreadyCleared ||
+              (endgame
+                  ? (r.minSep >= 3.2 && gSteps >= 4)
+                  : (r.minSep >= 4.5 && gSteps >= 6));
           final bool safeBelow =
               r.minSep >= 3.8 && gSteps >= 5 && r.combinedBelowRatio >= 0.55;
-          // Exit REPOSITION before _stuckTimeSec (1.6s) can fire a blind
-          // stuck-recovery fling into a ghost.
+          // Exit REPOSITION faster when hungry so Pacman doesn't let ghosts
+          // flood the board while hovering in empty corridors.
+          final double maxRepoSec = hungry ? 0.7 : MazeSolver._maxRepositionSec;
           final bool timedOutSafely =
-              _repositionElapsed >= MazeSolver._maxRepositionSec &&
-              r.minSep >= 2.2;
+              _repositionElapsed >= maxRepoSec &&
+              (r.minSep >= 2.2 || (r.minSep >= 1.8 && r.endMinSep >= 2.4));
           if (clearlySafe || safeBelow || timedOutSafely) {
             _lastPredMinSep = r.minSep;
             _lastMpcStage2Angle = null;
             _lastFlushActive = false;
+            _lastHighGroundActive = false;
             _lastLCornerAnchor = false;
+            _lastEmergencyEvade = false;
+            _lastEscapeExits = r.endExits;
+            _lastStage1Blocked = r.stage1BlockedSteps;
+            _evadeCommitRemaining = 0;
+            _lastMicroReason = timedOutSafely ? 'timeout' : 'exit';
             _repositionElapsed = 0;
             _sweepElapsed = 0;
             _mode = isSuper ? _SolverMode.superSeek : _SolverMode.sweep;
             return seekAngle;
+          }
+          _lastEmergencyEvade = r.minSep < 2.2;
+          _lastMicroReason = r.minSepFromSpawning ? 'hold_spn' : 'hold';
+
+          // REPOSITION commitment / hysteresis: if we recently committed to an
+          // escape angle and it is still safe and moving (not wall-blocked),
+          // hold it instead of rocking back and forth between opposite angles.
+          if (_evadeCommitRemaining > 0) {
+            final ({
+              double score,
+              double minSep,
+              double endMinSep,
+              bool minSepFromSpawning,
+              double nextSeekBelowRatio,
+              double combinedBelowRatio,
+              bool tacticalLCorner,
+              int endExits,
+              int stage1BlockedSteps,
+            })
+            cRoll = evalRollout(_evadeCommitAngle, _evadeCommitAngle);
+            if (cRoll.minSep >= 2.4 &&
+                cRoll.endMinSep >= 3.0 &&
+                cRoll.stage1BlockedSteps < 3) {
+              _lastPredMinSep = cRoll.minSep;
+              _lastLCornerAnchor = cRoll.tacticalLCorner;
+              _lastEscapeExits = cRoll.endExits;
+              _lastStage1Blocked = cRoll.stage1BlockedSteps;
+              _lastMicroReason = 'commit';
+              return _evadeCommitAngle;
+            }
           }
         }
       }
@@ -637,6 +862,8 @@ extension _MazeSolverMicro on MazeSolver {
         bestStage2Angle = null;
         bestMinSep = r.minSep;
         bestTacticalLCorner = r.tacticalLCorner;
+        bestEndExits = r.endExits;
+        bestStage1Blocked = r.stage1BlockedSteps;
       }
     }
 
@@ -654,9 +881,13 @@ extension _MazeSolverMicro on MazeSolver {
         final ({
           double score,
           double minSep,
+          double endMinSep,
+          bool minSepFromSpawning,
           double nextSeekBelowRatio,
           double combinedBelowRatio,
           bool tacticalLCorner,
+          int endExits,
+          int stage1BlockedSteps,
         })
         r2 = evalRollout(a1, a2);
         if (r2.score > bestScore) {
@@ -665,6 +896,8 @@ extension _MazeSolverMicro on MazeSolver {
           bestStage2Angle = a2;
           bestMinSep = r2.minSep;
           bestTacticalLCorner = r2.tacticalLCorner;
+          bestEndExits = r2.endExits;
+          bestStage1Blocked = r2.stage1BlockedSteps;
         }
       }
     }
@@ -672,6 +905,10 @@ extension _MazeSolverMicro on MazeSolver {
     _lastPredMinSep = bestMinSep;
     _lastMpcStage2Angle = bestStage2Angle;
     _lastLCornerAnchor = bestTacticalLCorner;
+    _lastEscapeExits = bestEndExits;
+    _lastStage1Blocked = bestStage1Blocked;
+    _evadeCommitAngle = bestAngle;
+    _evadeCommitRemaining = 0.18;
     _mode = _SolverMode.reposition;
     return bestAngle;
   }

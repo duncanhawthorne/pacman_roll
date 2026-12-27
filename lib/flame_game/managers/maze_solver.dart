@@ -93,10 +93,21 @@ class MazeSolver extends BaseComponent
   int _lastStepsToTurn = 99;
   bool _lastWallStopTurn = false;
   bool _lastFlushActive = false;
+  bool _lastHighGroundActive = false;
   bool _lastLCornerAnchor = false;
   int _lastPacQuad = 0;
   int _lastPacQuadRem = 0;
+  String _lastMacroPhase = 'open';
   String _lastStrategyTag = 'free';
+  double _lastSeekAngle = 0;
+  String _lastMicroReason = 'clear';
+  bool _lastEmergencyEvade = false;
+  int _lastEscapeExits = 2;
+  int _lastStage1Blocked = 0;
+  double _evadeCommitRemaining = 0;
+  double _evadeCommitAngle = 0;
+  double _lastPelletEatSec = 0;
+  int _lastPelletCountForHunger = -1;
   double? _lastMpcStage2Angle;
   double _lastGhostSpread = 0;
 
@@ -122,7 +133,8 @@ class MazeSolver extends BaseComponent
   final List<(int, int)> _secondaryBlockCells = <(int, int)>[];
   double _secondaryBlockWeight = 14.0;
   double _lastBlockPlanSec = -10.0;
-  static const double _blockReplanSec = 0.5;
+  int _lastPelletCountForBlock = -1;
+  static const double _blockReplanSec = 0.25;
 
   // --- Telemetry ---
   double _logTimer = 0;
@@ -151,7 +163,16 @@ class MazeSolver extends BaseComponent
     _lastBlockPlanSec = -10.0;
     _lastPredMinSep = 99.9;
     _lastStepsToTurn = 99;
+    _lastMacroPhase = 'open';
     _lastStrategyTag = 'free';
+    _lastSeekAngle = 0;
+    _lastMicroReason = 'clear';
+    _lastEmergencyEvade = false;
+    _lastEscapeExits = 2;
+    _evadeCommitRemaining = 0;
+    _evadeCommitAngle = 0;
+    _lastPelletEatSec = 0;
+    _lastPelletCountForHunger = -1;
     _lastMpcStage2Angle = null;
     _lastGhostSpread = 0;
     _lastTickPos.setZero();
@@ -220,12 +241,22 @@ class MazeSolver extends BaseComponent
     final (int, int) rawPacCell = _worldToCell(pac.position);
     final (int, int) pacCell = _nearestPassable(rawPacCell.$1, rawPacCell.$2);
 
-    // Record recent trail (last 3.0s) for homing-ghost wake avoidance.
+    // Track pellet-collection tempo (hunger timer).
+    final int curRemPellets = world.pellets.pelletsRemainingNotifier.value;
+    if (_lastPelletCountForHunger < 0 ||
+        curRemPellets < _lastPelletCountForHunger) {
+      _lastPelletEatSec = _elapsedSec;
+    }
+    _lastPelletCountForHunger = curRemPellets;
+
+    // Record recent trail (last 4.5s on homing levels, 3.0s otherwise) for
+    // homing-ghost wake avoidance and anti-backtracking loops.
+    final double trailWindowSec = game.level.homingGhosts ? 4.5 : 3.0;
     if (_recentTrail.isEmpty || _recentTrail.last.$1 != pacCell) {
       _recentTrail.addLast((pacCell, _elapsedSec));
     }
     while (_recentTrail.isNotEmpty &&
-        _elapsedSec - _recentTrail.first.$2 > 3.0) {
+        _elapsedSec - _recentTrail.first.$2 > trailWindowSec) {
       _recentTrail.removeFirst();
     }
 

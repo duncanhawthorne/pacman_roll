@@ -111,6 +111,19 @@ extension _MazeSolverGrid on MazeSolver {
         .toList();
   }
 
+  /// Returns the landing world positions of all currently flying/spawning
+  /// ghosts so the solver can treat those spots as active hazards immediately.
+  List<Vector2> _spawningGhostTargets() {
+    final List<Vector2> targets = <Vector2>[];
+    for (final Ghost g in world.ghosts.ghostList) {
+      if (g.current == CharacterState.spawning &&
+          g.spawnTargetPosition != null) {
+        targets.add(g.spawnTargetPosition!);
+      }
+    }
+    return targets;
+  }
+
   /// Returns percentage (0..100) of [ghosts] currently "below" Pacman in the
   /// screen/gravity downward direction `(-sin(angle), cos(angle))`.
   int _computeBelowPct(Vector2 pacPos, List<Ghost> ghosts, double angle) {
@@ -190,6 +203,17 @@ extension _MazeSolverGrid on MazeSolver {
     final Queue<(int, int)> q = Queue<(int, int)>();
     for (final Ghost g in dangerGhosts) {
       final (int gi, int gj) = _worldToCell(g.position);
+      final (int pi, int pj) = _nearestPassable(gi, gj);
+      if (gDist[pi][pj] != 0) {
+        gDist[pi][pj] = 0;
+        q.add((pi, pj));
+      }
+    }
+
+    // Treat the landing position of every currently flying/spawning ghost as
+    // an active ghost immediately so Pacman steers clear before it lands.
+    for (final Vector2 targetPos in _spawningGhostTargets()) {
+      final (int gi, int gj) = _worldToCell(targetPos);
       final (int pi, int pj) = _nearestPassable(gi, gj);
       if (gDist[pi][pj] != 0) {
         gDist[pi][pj] = 0;

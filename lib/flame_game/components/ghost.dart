@@ -125,6 +125,10 @@ class Ghost extends GameCharacter {
     }
   }
 
+  /// World position where a currently flying/spawning ghost is going to land,
+  /// or `null` once it has landed.
+  Vector2? spawnTargetPosition;
+
   /// Initiates an additional ghost's spawning sequence, moving it from the lair/cage to its starting position.
   void _setSpawning() {
     if (game.session.isWonOrLost) {
@@ -132,12 +136,15 @@ class Ghost extends GameCharacter {
     }
     current = CharacterState.spawning; //stops further interactions
     setPhysicsState(PhysicsState.none);
+    final Vector2 dest = game.level.homingGhosts
+        ? world.pacmans.ghostHomingTarget
+        : maze.dimensions.ghostStart;
+    spawnTargetPosition = dest.clone();
     add(
       MoveToPositionEffect(
-        game.level.homingGhosts
-            ? world.pacmans.ghostHomingTarget
-            : maze.dimensions.ghostStart,
+        dest,
         onComplete: () {
+          spawnTargetPosition = null;
           setPositionStillActiveCurrentPosition();
           current = world.ghosts.current;
         },
@@ -147,6 +154,7 @@ class Ghost extends GameCharacter {
 
   /// Slides the ghost back to its starting position after Pacman dies.
   void resetSlideAfterPacmanDeath() {
+    spawnTargetPosition = null;
     current = CharacterState.normal;
     removeEffects(this);
     setPhysicsState(PhysicsState.none);

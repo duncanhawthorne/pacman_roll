@@ -64,6 +64,66 @@ extension _MazeSolverMacro on MazeSolver {
       final (int, int) rc = _worldToCell(p.position);
       pelletByCell[_nearestPassable(rc.$1, rc.$2)] = p;
     }
+
+    // 3-Phase Macro Strategy:
+    // 1) 'open': head immediately to the top half via the right vertical
+    //    highway (cols 22..23) and begin clearing the top.
+    // 2) 'top': clear top half (deprioritizing the 6-8 pellets right next to
+    //    the cage spawn point) while keeping ghosts in the bottom half.
+    // 3) 'bot': once top is clean, clear bottom half (keeping ghosts in top).
+    // 4) 'end': finish any remaining cage-adjacent pellets.
+    final int midR = _rows ~/ 2;
+    final int midC = _cols ~/ 2;
+    final (int, int) ghostStartCell = _worldToCell(maze.dimensions.ghostStart);
+    // Exact 6-8 difficult pellets directly above/beside the cage spawn point
+    // (in _p1Encoded: rows 8..9, cols 10..20 around ghostStart at (15, 11)).
+    bool isNearCage((int, int) c) =>
+        c.$1 >= ghostStartCell.$1 - 4 &&
+        c.$1 <= ghostStartCell.$1 + 1 &&
+        (c.$2 - ghostStartCell.$2).abs() <= 5;
+    int topNonCageRem = 0;
+    int bottomRem = 0;
+    for (final (int, int) c in pelletByCell.keys) {
+      if (c.$1 < midR) {
+        if (!isNearCage(c)) topNonCageRem++;
+      } else {
+        bottomRem++;
+      }
+    }
+    final int deaths = game.session.numberOfDeathsNotifier.value;
+    final bool inOpening =
+        deaths == 0 &&
+        pacCell.$1 >= midR &&
+        _initialPellets > 0 &&
+        pellets.length > (_initialPellets * 0.75).round();
+    final String macroPhase = inOpening
+        ? 'open'
+        : (topNonCageRem > 0 ? 'top' : (bottomRem > 0 ? 'bot' : 'end'));
+    _lastMacroPhase = macroPhase;
+
+    double phaseBonusForCell((int, int) cell) {
+      if (macroPhase == 'open') {
+        if (isNearCage(cell)) return -22.0;
+        final bool onRightHighway =
+            cell.$2 >= 21 && cell.$2 <= 24 && cell.$1 <= 24;
+        final bool onStartToRight =
+            cell.$1 >= 22 && cell.$1 <= 24 && cell.$2 >= 16 && cell.$2 <= 23;
+        final bool inTopHalf = cell.$1 < midR;
+        if (inTopHalf || onRightHighway) return 26.0;
+        if (onStartToRight) return 22.0;
+        return -12.0;
+      }
+      if (macroPhase == 'top') {
+        if (isNearCage(cell)) return -22.0;
+        return cell.$1 < midR ? 26.0 : -16.0;
+      }
+      if (macroPhase == 'bot') {
+        if (isNearCage(cell)) return -16.0;
+        return cell.$1 >= midR ? 18.0 : -10.0;
+      }
+      return 0.0;
+    }
+
     _lockedBlockCells.removeWhere(
       ((int, int) cell) =>
           !pelletByCell.containsKey(cell) ||
@@ -76,11 +136,14 @@ extension _MazeSolverMacro on MazeSolver {
           bfs.dist[cell.$1][cell.$2] < 0 ||
           ghostDist[cell.$1][cell.$2] < 4,
     );
+    final bool pelletCollected = pellets.length != _lastPelletCountForBlock;
     final bool shouldReplanBlock =
+        pelletCollected ||
         (_lockedBlockCells.isEmpty && _secondaryBlockCells.isEmpty) ||
         (_elapsedSec - _lastBlockPlanSec) >= MazeSolver._blockReplanSec;
-    if (shouldReplanBlock && pellets.length >= 3) {
+    if (shouldReplanBlock && pellets.isNotEmpty) {
       _lastBlockPlanSec = _elapsedSec;
+      _lastPelletCountForBlock = pellets.length;
       // Scale planned sweep block size with remaining pellets:
       // early game (many dots): 5..15 pellets; mid: 4..10; late: 3..6.
       final int maxPlanLen = pellets.length >= 120
@@ -98,7 +161,11 @@ extension _MazeSolverMacro on MazeSolver {
       for (final MapEntry<(int, int), Pellet> entry in pelletByCell.entries) {
         final (int, int) seed = entry.key;
         final int seedDist = bfs.dist[seed.$1][seed.$2];
-        if (seedDist < 0 || seedDist > 14) continue;
+        final bool inTargetHalf =
+            (macroPhase == 'top' && seed.$1 < midR && !isNearCage(seed)) ||
+            (macroPhase == 'bot' && seed.$1 >= midR && !isNearCage(seed));
+        final int maxSeedDist = inTargetHalf ? 28 : 14;
+        if (seedDist < 0 || seedDist > maxSeedDist) continue;
         final int seedGd = ghostDist[seed.$1][seed.$2];
         if (seedGd < 5) continue;
 
@@ -271,11 +338,33 @@ extension _MazeSolverMacro on MazeSolver {
             sweepGravityBonus = (sweepBelow - 0.5) * 10.0;
           }
         }
-        // Early-game straightaway bonus: prioritize long straight corridors
-        // with few turns while ghosts are few and bunched together.
+        // Early-game straightaway & corner-first bonus: clear hard outer
+        // corners and long straightaways while ghosts are few, leaving open
+        // multi-exit center corridors for the crowded late game.
         final double earlyStraightBonus = earlyGame
             ? (take - routeTurns * 2.5).clamp(0.0, 15.0) * 1.4
             : 0.0;
+        final bool isOuterCorner =
+            seed.$1 <= 5 ||
+            seed.$1 >= _rows - 6 ||
+            seed.$2 <= 5 ||
+            seed.$2 >= _cols - 6;
+        final double cornerFirstBonus = (earlyGame && isOuterCorner)
+            ? 6.0
+            : 0.0;
+        // Homing-ghost trail-heat penalty: discourage doubling back into our
+        // recent breadcrumb trail where homing ghosts are about to spawn.
+        double trailHeatPenalty = 0.0;
+        if (trailSet.isNotEmpty) {
+          if (trailSet.contains(seed)) {
+            trailHeatPenalty += 10.0;
+          }
+          int trailHits = 0;
+          for (final (int, int) rc in routePellets) {
+            if (trailSet.contains(rc)) trailHits++;
+          }
+          trailHeatPenalty += trailHits * 1.5;
+        }
         final double blockScore =
             take * 3.0 +
             density * 4.0 -
@@ -286,6 +375,9 @@ extension _MazeSolverMacro on MazeSolver {
             flowBonus +
             sweepGravityBonus +
             earlyStraightBonus +
+            cornerFirstBonus +
+            phaseBonusForCell(seed) -
+            trailHeatPenalty +
             (overlapsPrev ? 6.0 : 0.0);
         candidates.add((blockScore, routePellets));
       }
@@ -312,6 +404,88 @@ extension _MazeSolverMacro on MazeSolver {
           break;
         }
       }
+
+      // Always maintain an ordered plan of up to 10 pellets: if the initial
+      // contiguous line has fewer than min(10, pellets.length) pellets (or no
+      // contiguous line met minPlanLen), chain disconnected follow-up lines
+      // starting from the nearest remaining pellet to the end of the plan.
+      final int targetPlanLen = min(10, pellets.length);
+      if (_lockedBlockCells.length < targetPlanLen) {
+        final Set<(int, int)> planned = _lockedBlockCells.toSet();
+        while (_lockedBlockCells.length < targetPlanLen) {
+          final (int, int) anchor = _lockedBlockCells.isNotEmpty
+              ? _lockedBlockCells.last
+              : pacCell;
+          (int, int)? nextSeed;
+          double bestSeedCost = double.infinity;
+          for (final (int, int) cell in pelletByCell.keys) {
+            if (planned.contains(cell)) continue;
+            final int dr = (cell.$1 - anchor.$1).abs();
+            int dc = (cell.$2 - anchor.$2).abs();
+            if (dc > _cols ~/ 2) dc = _cols - dc;
+            final int gd = ghostDist[cell.$1][cell.$2];
+            final double cost = (dr + dc).toDouble() + (gd < 4 ? 12.0 : 0.0);
+            if (cost < bestSeedCost) {
+              bestSeedCost = cost;
+              nextSeed = cell;
+            }
+          }
+          if (nextSeed == null) break;
+
+          // Greedily extend a contiguous sub-line from `nextSeed`.
+          (int, int) cur = nextSeed;
+          (int, int) prevDir = (0, 0);
+          _lockedBlockCells.add(cur);
+          planned.add(cur);
+          final Set<(int, int)> subVisited = <(int, int)>{cur};
+          int emptyStreak = 0;
+          int subSteps = 0;
+          while (_lockedBlockCells.length < targetPlanLen && subSteps < 14) {
+            (int, int)? bestNext;
+            (int, int) bestDir = (0, 0);
+            double bestScore = -1e9;
+            for (final (int dr, int dc) in MazeSolver._dirs) {
+              final int nr = cur.$1 + dr;
+              if (nr < 0 || nr >= _rows) continue;
+              final int nc = (cur.$2 + dc + _cols) % _cols;
+              if (!_passable[nr][nc]) continue;
+              final (int, int) next = (nr, nc);
+              if (subVisited.contains(next)) continue;
+              final bool hasNewPellet =
+                  pelletByCell.containsKey(next) && !planned.contains(next);
+              double s = hasNewPellet ? 12.0 : 0.0;
+              if (prevDir != (0, 0) && prevDir == (dr, dc)) {
+                s += 3.5;
+              }
+              if (ghostDist[nr][nc] < 4) {
+                s -= 6.0;
+              }
+              if (s > bestScore) {
+                bestScore = s;
+                bestNext = next;
+                bestDir = (dr, dc);
+              }
+            }
+            if (bestNext == null) break;
+            subVisited.add(bestNext);
+            cur = bestNext;
+            prevDir = bestDir;
+            subSteps++;
+            if (pelletByCell.containsKey(bestNext) &&
+                !planned.contains(bestNext)) {
+              _lockedBlockCells.add(bestNext);
+              planned.add(bestNext);
+              emptyStreak = 0;
+            } else {
+              emptyStreak++;
+              if (emptyStreak >= 2) break;
+            }
+          }
+        }
+        _primaryBlockWeight = 20.0;
+        // Remove any overlap from secondary block if chained pellets entered it.
+        _secondaryBlockCells.removeWhere(planned.contains);
+      }
     }
     final Set<(int, int)> lockedSet = _lockedBlockCells.toSet();
     final Set<(int, int)> secondarySet = _secondaryBlockCells.toSet();
@@ -327,8 +501,6 @@ extension _MazeSolverMacro on MazeSolver {
     // Quadrant / Region Completion ("Clean as You Go"): count remaining
     // pellets per 2x2 quadrant so Pacman finishes stragglers in its current
     // quadrant before leaving for another part of the board.
-    final int midR = _rows ~/ 2;
-    final int midC = _cols ~/ 2;
     int quadOf(int r, int c) => (r >= midR ? 2 : 0) + (c >= midC ? 1 : 0);
     final List<int> quadCounts = List<int>.filled(4, 0);
     for (final (int r, int c) in pelletByCell.keys) {
@@ -399,6 +571,9 @@ extension _MazeSolverMacro on MazeSolver {
           cost -= _secondaryBlockWeight;
           tag = 'blk2';
         }
+        // Apply 3-phase strategy (opening -> top half -> bottom half, saving
+        // cage-adjacent pellets for last).
+        cost -= phaseBonusForCell(c) * 0.7;
 
         // Clean-as-you-go quadrant bonus: finish the remaining stragglers in
         // Pacman's current quadrant before crossing a ghost-filled board.
