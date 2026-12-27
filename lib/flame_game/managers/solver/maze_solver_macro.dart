@@ -81,44 +81,299 @@ extension _MazeSolverMacro on MazeSolver {
         c.$1 >= ghostStartCell.$1 - 4 &&
         c.$1 <= ghostStartCell.$1 + 1 &&
         (c.$2 - ghostStartCell.$2).abs() <= 5;
+    int topRem = 0;
     int topNonCageRem = 0;
-    int bottomRem = 0;
     for (final (int, int) c in pelletByCell.keys) {
       if (c.$1 < midR) {
+        topRem++;
         if (!isNearCage(c)) topNonCageRem++;
-      } else {
-        bottomRem++;
       }
     }
+    // Ordered (row, col) waypoints for the scripted opening sweep of the top
+    // half: start -> right along row 24 -> up col 22 highway to top -> inner
+    // top-right loop -> far-right top corner -> right-middle alcove -> full
+    // row-5 cross-board sweep -> left-middle alcove -> inner top-left loop ->
+    // top-left corner.
+    const List<(int, int)> openingRoute = <(int, int)>[
+      (23, 22), // 1..8: right along row 23..24 to right highway
+      (1, 22), // 9..31: straight up col 22 highway to top row
+      (1, 16), // 32..33: left along top-right row to center wall
+      (6, 16), // 34: down inner-right corridor to row 5..6
+      (6, 27), // 35: right along row 5..6 to far-right wall
+      (9, 27), // 36: down far-right outer edge to right-middle alcove
+      (9, 23), // 37: left across right-middle alcove to col 22..23
+      (1, 23), // 38: up col 22..23 highway to top row
+      (1, 27), // 39: right along row 1 to top-right corner
+      (5, 27), // 40: down far-right outer edge to row 5
+      (5, 2), // 41..42: full-width sweep left along row 5..6 to far-left wall
+      (9, 2), // 43: down far-left outer edge to row 8..9
+      (9, 7), // 44: right into left-middle alcove to col 7
+      (1, 7), // 45: up left vertical highway to top row
+      (1, 13), // 46: right along top-left row to center wall
+      (6, 13), // 47: down inner-left corridor to row 5..6
+      (6, 2), // 48: sweep left along row 6 to far-left wall
+      (1, 2), // 49: up far-left outer edge to top-left corner
+      (1, 13), // 50..51: right along row 1 to inner-left corridor
+      (6, 13), // 52: down inner-left corridor to row 6
+      (6, 10), // 53: left along row 6 to top of left cage pocket
+      (9, 10), // 54: drop down into left cage pocket
+      (9, 13), // 55: sweep right across left cage pocket
+      (8, 10), // 56: sweep back left out of left cage pocket
+      (5, 10), // 57: climb up to row 5
+      (5, 19), // 58: sweep right across row 5 to top of right cage pocket
+      (8, 19), // 59: drop down into right cage pocket
+      (8, 16), // 60: sweep left across right cage pocket
+      (9, 19), // 61: sweep back right out of right cage pocket
+    ];
+
     final int deaths = game.session.numberOfDeathsNotifier.value;
+    if (deaths == 0 && _openingWaypointIdx < openingRoute.length) {
+      final bool hasLeftCagePellet = pelletByCell.keys.any(
+        ((int, int) c) => isNearCage(c) && c.$2 < midC,
+      );
+      final bool hasRightCagePellet = pelletByCell.keys.any(
+        ((int, int) c) => isNearCage(c) && c.$2 >= midC,
+      );
+      bool segmentHasPellets((int, int) a, (int, int) b) {
+        final int minR = min(a.$1, b.$1) - 1;
+        final int maxR = max(a.$1, b.$1) + 1;
+        final int minC = min(a.$2, b.$2) - 1;
+        final int maxC = max(a.$2, b.$2) + 1;
+        for (final (int, int) p in pelletByCell.keys) {
+          if (p.$1 >= minR && p.$1 <= maxR && p.$2 >= minC && p.$2 <= maxC) {
+            return true;
+          }
+        }
+        return false;
+      }
+
+      while (_openingWaypointIdx < openingRoute.length) {
+        final (int, int) wp = openingRoute[_openingWaypointIdx];
+        final (int, int) prevWp = _openingWaypointIdx > 0
+            ? openingRoute[_openingWaypointIdx - 1]
+            : pacCell;
+        final int distToWp =
+            (pacCell.$1 - wp.$1).abs() + (pacCell.$2 - wp.$2).abs();
+        final bool emptyCageWp =
+            isNearCage(wp) &&
+            !isNearCage(pacCell) &&
+            ((wp.$2 < midC && !hasLeftCagePellet) ||
+                (wp.$2 >= midC && !hasRightCagePellet));
+        final bool emptySegment =
+            !isNearCage(pacCell) && !segmentHasPellets(prevWp, wp);
+        if (distToWp <= 2 || emptyCageWp || emptySegment) {
+          _openingWaypointIdx++;
+        } else {
+          break;
+        }
+      }
+    }
     final bool inOpening =
-        deaths == 0 &&
-        pacCell.$1 >= midR &&
-        _initialPellets > 0 &&
-        pellets.length > (_initialPellets * 0.75).round();
-    final String macroPhase = inOpening
-        ? 'open'
-        : (topNonCageRem > 0 ? 'top' : (bottomRem > 0 ? 'bot' : 'end'));
+        deaths == 0 && _openingWaypointIdx < openingRoute.length;
+    final String macroPhase = inOpening ? 'open' : (topRem > 0 ? 'top' : 'bot');
     _lastMacroPhase = macroPhase;
 
+    // Direct opening-route execution: when in 'open' phase and the next
+    // scripted waypoint is reachable and not blocked by a ghost, target it
+    // directly instead of letting the generic block planner divert into side
+    // pockets. Micro-level MPC ghost evasion still overrides for live threats.
+    if (macroPhase == 'open') {
+      final (int, int) rawOpenWp = openingRoute[_openingWaypointIdx];
+      final (int, int) openTarget = _nearestPassable(
+        rawOpenWp.$1,
+        rawOpenWp.$2,
+      );
+      if (bfs.dist[openTarget.$1][openTarget.$2] > 0 &&
+          ghostDist[openTarget.$1][openTarget.$2] >= 5) {
+        _lastStrategyTag = 'open';
+        _lockedBlockCells
+          ..clear()
+          ..addAll(
+            openingRoute
+                .skip(_openingWaypointIdx)
+                .map(((int, int) wp) => _nearestPassable(wp.$1, wp.$2)),
+          );
+        _secondaryBlockCells.clear();
+        _primaryBlockWeight = 20.0;
+        _secondaryBlockWeight = 0.0;
+        final (int, int) wp = _waypointAlongPath(
+          pacCell,
+          openTarget,
+          bfs.parent,
+        );
+        final ({
+          int stepsToTurn,
+          bool doubleTurnAhead,
+          double? nextLegAngle,
+          bool wallStopTurn,
+        })
+        turn = _turnProfile(pacCell, openTarget, bfs.parent);
+        return (
+          target: openTarget,
+          waypoint: wp,
+          isSuper: false,
+          stepsToTurn: turn.stepsToTurn,
+          doubleTurnAhead: turn.doubleTurnAhead,
+          nextLegAngle: turn.nextLegAngle,
+          wallStopTurn: turn.wallStopTurn,
+        );
+      }
+    }
+
+    // Top-down cage-pocket attack: when only cage-adjacent pellets remain in
+    // the top half, never approach row-8 cage pellets from below through the
+    // ghost spawner ring. Always route up to the row-5 entry gate ((5, 10) for
+    // left pocket, (5, 19) for right pocket), drop in from the top to clear
+    // one entire side, then exit outward and cross row 5 for the other side.
+    if (macroPhase == 'top' && topNonCageRem == 0) {
+      final List<(int, int)> leftCage = <(int, int)>[];
+      final List<(int, int)> rightCage = <(int, int)>[];
+      for (final (int, int) c in pelletByCell.keys) {
+        if (!isNearCage(c)) continue;
+        if (c.$2 < midC) {
+          leftCage.add(c);
+        } else {
+          rightCage.add(c);
+        }
+      }
+      if (leftCage.isNotEmpty || rightCage.isNotEmpty) {
+        final bool targetLeft =
+            leftCage.isNotEmpty && (rightCage.isEmpty || pacCell.$2 < midC);
+        final bool onTargetSide = (pacCell.$2 < midC) == targetLeft;
+        final bool needTopEntry =
+            (pacCell.$1 > 7 && !isNearCage(pacCell)) ||
+            (isNearCage(pacCell) && !onTargetSide);
+        if (needTopEntry) {
+          final (int, int) rawGate = targetLeft ? (5, 10) : (5, 19);
+          final (int, int) gateTarget = _nearestPassable(
+            rawGate.$1,
+            rawGate.$2,
+          );
+          if (bfs.dist[gateTarget.$1][gateTarget.$2] > 0) {
+            _lastStrategyTag = 'cageTop';
+            _lockedBlockCells
+              ..clear()
+              ..add(gateTarget)
+              ..addAll(targetLeft ? leftCage : rightCage);
+            _secondaryBlockCells.clear();
+            _primaryBlockWeight = 20.0;
+            _secondaryBlockWeight = 0.0;
+            final (int, int) wp = _waypointAlongPath(
+              pacCell,
+              gateTarget,
+              bfs.parent,
+            );
+            final ({
+              int stepsToTurn,
+              bool doubleTurnAhead,
+              double? nextLegAngle,
+              bool wallStopTurn,
+            })
+            turn = _turnProfile(pacCell, gateTarget, bfs.parent);
+            return (
+              target: gateTarget,
+              waypoint: wp,
+              isSuper: false,
+              stepsToTurn: turn.stepsToTurn,
+              doubleTurnAhead: turn.doubleTurnAhead,
+              nextLegAngle: turn.nextLegAngle,
+              wallStopTurn: turn.wallStopTurn,
+            );
+          }
+        }
+      }
+    }
+
+    // Proactive all-or-nothing cage-pocket logic: at ANY stage of the game,
+    // if Pacman is above the cage and a side's pocket is safe, strongly prefer
+    // dropping in from above to clear all 5 dots in one sweep (relying on the
+    // +/-68 deg rapid outward exit to get out cleanly).
+    bool leftCageSafe = true;
+    bool rightCageSafe = true;
+    for (final (int, int) c in pelletByCell.keys) {
+      if (!isNearCage(c)) continue;
+      final bool cellSafe = ghostCount <= 12 || ghostDist[c.$1][c.$2] >= 6;
+      if (!cellSafe) {
+        if (c.$2 < midC) {
+          leftCageSafe = false;
+        } else {
+          rightCageSafe = false;
+        }
+      }
+    }
+    bool cageCellSafeNow((int, int) cell) =>
+        cell.$2 < midC ? leftCageSafe : rightCageSafe;
+    final bool inCagePocketNow =
+        isNearCage(pacCell) && ghostDist[pacCell.$1][pacCell.$2] >= 4;
+    final bool aboveCageNow =
+        pacCell.$1 <= 7 && (pacCell.$2 - ghostStartCell.$2).abs() <= 7;
+
     double phaseBonusForCell((int, int) cell) {
+      // Once inside a cage pocket and not immediately threatened, commit to
+      // clearing all remaining dots on that side in one sweep.
+      if (inCagePocketNow &&
+          isNearCage(cell) &&
+          (cell.$2 < midC) == (pacCell.$2 < midC)) {
+        return 48.0;
+      }
+      // If currently above the cage and a side's pocket is safe, proactively
+      // clear it at any stage of the game rather than saving it for the end.
+      if (macroPhase != 'open' &&
+          aboveCageNow &&
+          isNearCage(cell) &&
+          cageCellSafeNow(cell)) {
+        return 34.0;
+      }
       if (macroPhase == 'open') {
-        if (isNearCage(cell)) return -22.0;
-        final bool onRightHighway =
-            cell.$2 >= 21 && cell.$2 <= 24 && cell.$1 <= 24;
-        final bool onStartToRight =
-            cell.$1 >= 22 && cell.$1 <= 24 && cell.$2 >= 16 && cell.$2 <= 23;
-        final bool inTopHalf = cell.$1 < midR;
-        if (inTopHalf || onRightHighway) return 26.0;
-        if (onStartToRight) return 22.0;
-        return -12.0;
+        final (int, int) curWp = openingRoute[_openingWaypointIdx];
+        final (int, int) prevWp = _openingWaypointIdx > 0
+            ? openingRoute[_openingWaypointIdx - 1]
+            : pacCell;
+        // Distance from cell to the active opening segment [prevWp -> curWp].
+        final int minR = min(prevWp.$1, curWp.$1) - 1;
+        final int maxR = max(prevWp.$1, curWp.$1) + 1;
+        final int minC = min(prevWp.$2, curWp.$2) - 1;
+        final int maxC = max(prevWp.$2, curWp.$2) + 1;
+        final bool onActiveSeg =
+            cell.$1 >= minR &&
+            cell.$1 <= maxR &&
+            cell.$2 >= minC &&
+            cell.$2 <= maxC;
+        final int distToCurWp =
+            (cell.$1 - curWp.$1).abs() + (cell.$2 - curWp.$2).abs();
+        if (onActiveSeg) {
+          return 62.0 - distToCurWp * 0.6;
+        }
+        // Also reward the next segment strongly so block chains flow smoothly
+        // around corners into the next leg of the opening route.
+        if (_openingWaypointIdx + 1 < openingRoute.length) {
+          final (int, int) nextWp = openingRoute[_openingWaypointIdx + 1];
+          final int nMinR = min(curWp.$1, nextWp.$1) - 1;
+          final int nMaxR = max(curWp.$1, nextWp.$1) + 1;
+          final int nMinC = min(curWp.$2, nextWp.$2) - 1;
+          final int nMaxC = max(curWp.$2, nextWp.$2) + 1;
+          if (cell.$1 >= nMinR &&
+              cell.$1 <= nMaxR &&
+              cell.$2 >= nMinC &&
+              cell.$2 <= nMaxC) {
+            return 40.0;
+          }
+        }
+        if (isNearCage(cell)) {
+          return -24.0;
+        }
+        return cell.$1 < midR ? -8.0 : -28.0;
       }
       if (macroPhase == 'top') {
-        if (isNearCage(cell)) return -22.0;
+        if (isNearCage(cell)) {
+          return cageCellSafeNow(cell) ? 24.0 : -24.0;
+        }
         return cell.$1 < midR ? 26.0 : -16.0;
       }
       if (macroPhase == 'bot') {
-        if (isNearCage(cell)) return -16.0;
+        if (isNearCage(cell)) {
+          return cageCellSafeNow(cell) ? 8.0 : -24.0;
+        }
         return cell.$1 >= midR ? 18.0 : -10.0;
       }
       return 0.0;
@@ -162,7 +417,9 @@ extension _MazeSolverMacro on MazeSolver {
         final (int, int) seed = entry.key;
         final int seedDist = bfs.dist[seed.$1][seed.$2];
         final bool inTargetHalf =
-            (macroPhase == 'top' && seed.$1 < midR && !isNearCage(seed)) ||
+            (macroPhase == 'top' &&
+                seed.$1 < midR &&
+                (!isNearCage(seed) || cageCellSafeNow(seed))) ||
             (macroPhase == 'bot' && seed.$1 >= midR && !isNearCage(seed));
         final int maxSeedDist = inTargetHalf ? 28 : 14;
         if (seedDist < 0 || seedDist > maxSeedDist) continue;

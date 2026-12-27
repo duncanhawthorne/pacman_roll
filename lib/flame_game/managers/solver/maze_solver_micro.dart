@@ -60,9 +60,34 @@ extension _MazeSolverMicro on MazeSolver {
     //    immediately pivot down the perpendicular leg without slow braking.
     // 2. Mid-corridor gap (`wallStopTurn == false`): no wall to stop us, so
     //    brake early using `nextLegAngle` + counter-thrust opposite `u`.
-    final double cruiseLimit = _lastMacroPhase == 'end'
+    // Straightaway ghost-ahead speed cap: if a ghost is ahead in the same
+    // corridor within ~8.5 cells, lower cruiseLimit early so Pacman brakes
+    // smoothly instead of blasting into it at spd=20+.
+    final double bw = maze.dimensions.blockWidth;
+    double minGhostAhead = 99.0;
+    for (final Ghost g in world.ghosts.ghostList) {
+      if (g.current == CharacterState.scared ||
+          g.current == CharacterState.scaredIsh ||
+          g.current == CharacterState.dead) {
+        continue;
+      }
+      final double gdx = (g.position.x - pacPos.x) / bw;
+      final double gdy = (g.position.y - pacPos.y) / bw;
+      final double along = gdx * ux + gdy * uy;
+      final double perp = (gdx * (-uy) + gdy * ux).abs();
+      if (along > 0.5 &&
+          along <= 8.5 &&
+          perp <= 1.35 &&
+          along < minGhostAhead) {
+        minGhostAhead = along;
+      }
+    }
+    double cruiseLimit = _lastMacroPhase == 'end'
         ? 6.5
         : (earlySprint ? 18.0 : 9.0);
+    if (minGhostAhead < 8.5) {
+      cruiseLimit = min(cruiseLimit, (minGhostAhead * 0.85).clamp(3.0, 6.5));
+    }
     if (nextLegAngle != null && wallStopTurn) {
       final double nlx = -sin(nextLegAngle);
       final double nly = cos(nextLegAngle);
@@ -159,6 +184,29 @@ extension _MazeSolverMicro on MazeSolver {
       }
     }
 
+    // Cage-pocket rapid exit maneuver: when leaving the left or right row-8
+    // pocket directly above the fixed ghost spawner:
+    // - Near the inner drop-holes (cols 12..13 on left, 16..17 on right),
+    //   press outward-and-slightly-UP (~+/-104 deg) against the row-7 ceiling
+    //   so Pacman NEVER drops down the hole into the ghost spawner at row 11.
+    // - Once clear of the inner hole (outer side of the pocket), tilt outward-
+    //   and-slightly-DOWN (~+/-68 deg) so Pacman rolls rapidly away while
+    //   gravity keeps ghosts pinned below.
+    if (game.level.multipleSpawningGhosts && !game.level.homingGhosts) {
+      final (int pr, int pc) = _worldToCell(pacPos);
+      final (int spR, int spC) = _worldToCell(maze.dimensions.ghostStart);
+      if (pr >= spR - 4 && pr <= spR - 1 && (pc - spC).abs() <= 5) {
+        final bool overInnerHole = (pc - spC).abs() <= 3;
+        if (pc < spC && steerX < -0.2) {
+          steerX = overInnerHole ? -0.97 : -0.93;
+          steerY = overInnerHole ? -0.24 : 0.37;
+        } else if (pc > spC && steerX > 0.2) {
+          steerX = overInnerHole ? 0.97 : 0.93;
+          steerY = overInnerHole ? -0.24 : 0.37;
+        }
+      }
+    }
+
     return atan2(-steerX, steerY);
   }
 
@@ -220,6 +268,31 @@ extension _MazeSolverMicro on MazeSolver {
         (game.level.multipleSpawningGhosts && !game.level.homingGhosts)
         ? _worldToGridFloat(maze.dimensions.ghostStart)
         : null;
+
+    // Direct cage-pocket rapid exit: when Pacman is in the left or right
+    // row-8 cage pocket and `seekAngle` is pointing outward (+/-68 deg) with
+    // no landed ghost blocking the exit (`gSteps >= 4`), commit directly to
+    // `seekAngle` so MPC rotation-lag from the opposite wall (-112 deg)
+    // doesn't pin Pacman into the dead-end at (13,8) or (16,8).
+    if (spawnPointHazard != null && gSteps >= 4) {
+      final (double pr0, double pc0) = _worldToGridFloat(pac.position);
+      final bool inCageRow =
+          pr0 >= spawnPointHazard.$1 - 4.5 &&
+          pr0 <= spawnPointHazard.$1 - 1.5 &&
+          (pc0 - spawnPointHazard.$2).abs() <= 5.5;
+      final bool exitingOutward =
+          (pc0 < spawnPointHazard.$2 && sin(seekAngle) > 0.7) ||
+          (pc0 > spawnPointHazard.$2 && sin(seekAngle) < -0.7);
+      if (inCageRow && exitingOutward) {
+        _mode = _SolverMode.sweep;
+        _lastMicroReason = 'cageExit';
+        _lastEmergencyEvade = false;
+        _lastHighGroundActive = false;
+        _lastFlushActive = false;
+        _lastLCornerAnchor = false;
+        return seekAngle;
+      }
+    }
 
     // Fast path: no nearby landed ghosts -> sweep pellets directly.
     if (simGhosts.isEmpty && spawnPointHazard == null) {
@@ -607,9 +680,16 @@ extension _MazeSolverMicro on MazeSolver {
       // (walled on both X and Y) while ghosts are falling/sliding further below
       // Pacman, waive the wall-pinning penalty and reward herding the ghosts
       // into position without moving Pacman. Disabled on homing-ghost levels
-      // because staying stationary guarantees a ghost spawns on top of Pacman.
+      // and near the fixed ghost spawner (staying stationary right above the
+      // cage guarantees a spawning ghost kills Pacman).
+      final bool nearFixedSpawner =
+          spawnPointHazard != null &&
+          ((pacR0 - spawnPointHazard.$1).abs() +
+                  (pacC0 - spawnPointHazard.$2).abs()) <=
+              7.0;
       bool tacticalLCorner = false;
       if (!game.level.homingGhosts &&
+          !nearFixedSpawner &&
           pacLCornerSteps >= 3 &&
           minSep >= 3.0 &&
           nG > 0) {

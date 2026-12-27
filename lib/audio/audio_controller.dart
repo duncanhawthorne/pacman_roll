@@ -78,11 +78,15 @@ class AudioController {
 
   Future<void>? _initFutureForSoLoud;
 
+  /// When true, suppresses all audio playback (e.g. during fast-forward simulation).
+  bool forceMute = false;
+
   /// Validates whether a sound can safely be played.
   ///
   /// IOS GUARD: Rejects playback if the app is hidden or if iOS WebAudio is locked waiting for a tap.
   /// If uninitialized, lazily attempts to initialize SoLoud and returns `false` during the spin-up frame.
   bool canPlay(SfxType type) {
+    if (forceMute) return false;
     if (!_isInitializedOrInitializeAsync()) return false;
 
     if (type != SfxType.ghostsRoamingSiren) {

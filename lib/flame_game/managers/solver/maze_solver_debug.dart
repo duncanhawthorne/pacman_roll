@@ -32,6 +32,7 @@ extension _MazeSolverDebug on MazeSolver {
     required int ghostCount,
     required String ghostsStr,
   }) {
+    if (kFastSimEnabled && tag == 'TICK') return;
     final double t = game.session.stopwatchMilliSeconds / 1000.0;
     final int rem = world.pellets.pelletsRemainingNotifier.value;
     final int d = game.session.numberOfDeathsNotifier.value;

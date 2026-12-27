@@ -299,6 +299,45 @@ extension _MazeSolverGrid on MazeSolver {
           )
         : null;
 
+    // Never route through an already-cleared cage pocket (rows spR-5..spR-1,
+    // cols spC-5..spC-2 on the left or spC+1..spC+4 on the right) as a
+    // shortcut to the bottom half. Allow exiting if Pacman is already inside.
+    // Also never route downward out of the cage pockets through the two
+    // spawner drop-holes ((spR-1, spC-2) and (spR-1, spC+1)) — always exit
+    // outward and up through row 5.
+    bool blockEmptyLeftCage = false;
+    bool blockEmptyRightCage = false;
+    bool inLeftCagePocket(int r, int c) =>
+        forbiddenSpawn != null &&
+        r >= forbiddenSpawn.$1 - 5 &&
+        r <= forbiddenSpawn.$1 - 1 &&
+        c >= forbiddenSpawn.$2 - 5 &&
+        c <= forbiddenSpawn.$2 - 2;
+    bool inRightCagePocket(int r, int c) =>
+        forbiddenSpawn != null &&
+        r >= forbiddenSpawn.$1 - 5 &&
+        r <= forbiddenSpawn.$1 - 1 &&
+        c >= forbiddenSpawn.$2 + 1 &&
+        c <= forbiddenSpawn.$2 + 4;
+    bool isCageDropHole(int r, int c) =>
+        forbiddenSpawn != null &&
+        r == forbiddenSpawn.$1 - 1 &&
+        (c == forbiddenSpawn.$2 - 2 || c == forbiddenSpawn.$2 + 1);
+    if (forbiddenSpawn != null) {
+      bool hasLeftCagePellet = false;
+      bool hasRightCagePellet = false;
+      for (final Pellet pel in world.pellets.children.whereType<Pellet>()) {
+        final (int pr, int pc) = _worldToCell(pel.position);
+        if (inLeftCagePocket(pr, pc)) hasLeftCagePellet = true;
+        if (inRightCagePocket(pr, pc)) hasRightCagePellet = true;
+        if (hasLeftCagePellet && hasRightCagePellet) break;
+      }
+      blockEmptyLeftCage =
+          !hasLeftCagePellet && !inLeftCagePocket(start.$1, start.$2);
+      blockEmptyRightCage =
+          !hasRightCagePellet && !inRightCagePocket(start.$1, start.$2);
+    }
+
     while (q.isNotEmpty) {
       final (int ci, int cj) = q.removeFirst();
       final (int, int)? p = parent[ci][cj];
@@ -327,6 +366,11 @@ extension _MazeSolverGrid on MazeSolver {
             nj == forbiddenSpawn.$2) {
           continue;
         }
+        if (isCageDropHole(ni, nj) && !isCageDropHole(start.$1, start.$2)) {
+          continue;
+        }
+        if (blockEmptyLeftCage && inLeftCagePocket(ni, nj)) continue;
+        if (blockEmptyRightCage && inRightCagePocket(ni, nj)) continue;
         if (ghostDist[ni][nj] <= minSafeGhostDist) continue;
 
         double stepCost = 1.0;

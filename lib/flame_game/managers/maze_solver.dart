@@ -98,6 +98,7 @@ class MazeSolver extends BaseComponent
   int _lastPacQuad = 0;
   int _lastPacQuadRem = 0;
   String _lastMacroPhase = 'open';
+  int _openingWaypointIdx = 0;
   String _lastStrategyTag = 'free';
   double _lastSeekAngle = 0;
   String _lastMicroReason = 'clear';
@@ -164,6 +165,7 @@ class MazeSolver extends BaseComponent
     _lastPredMinSep = 99.9;
     _lastStepsToTurn = 99;
     _lastMacroPhase = 'open';
+    _openingWaypointIdx = 0;
     _lastStrategyTag = 'free';
     _lastSeekAngle = 0;
     _lastMicroReason = 'clear';
@@ -249,9 +251,10 @@ class MazeSolver extends BaseComponent
     }
     _lastPelletCountForHunger = curRemPellets;
 
-    // Record recent trail (last 4.5s on homing levels, 3.0s otherwise) for
-    // homing-ghost wake avoidance and anti-backtracking loops.
-    final double trailWindowSec = game.level.homingGhosts ? 4.5 : 3.0;
+    // Record recent trail (0.5s on homing levels L7-L10 so immediate
+    // backtracking is penalized while allowing crossing earlier paths once
+    // clear of any flying-ghost landing target; 3.0s otherwise).
+    final double trailWindowSec = game.level.homingGhosts ? 0.5 : 3.0;
     if (_recentTrail.isEmpty || _recentTrail.last.$1 != pacCell) {
       _recentTrail.addLast((pacCell, _elapsedSec));
     }

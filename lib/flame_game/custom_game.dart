@@ -1,3 +1,4 @@
+import 'dart:math';
 import 'dart:ui';
 
 import 'package:flame/camera.dart';
@@ -5,6 +6,7 @@ import 'package:flame/collisions.dart';
 import 'package:flame/components.dart';
 import 'package:flame/game.dart';
 import 'package:flame_forge2d/flame_forge2d.dart';
+import 'package:flutter/foundation.dart';
 
 import '../app_lifecycle/app_lifecycle.dart';
 import '../audio/audio_controller.dart';
@@ -12,7 +14,6 @@ import '../audio/sounds.dart';
 import '../level_selection/levels.dart';
 import '../player_progress/player_progress.dart';
 import '../style/palette.dart';
-import '../utils/helper.dart';
 import '../utils/src/workarounds.dart';
 import 'custom_world.dart';
 import 'game_screen.dart';
@@ -43,6 +44,17 @@ const double _visualZoomMultiplier = 0.92;
 const double mapSizeScale = 1;
 const double _kVirtualGameSize = 1700 / 30;
 const double worldSquareSize = _kVirtualGameSize * mapSizeScale;
+
+/// Fast-forward batch simulation flags (debug mode only).
+/// When [kFastSimEnabled] is true, rendering is completely skipped during
+/// simulation, each frame chomps through up to [kFastSimMaxStepsPerFrame]
+/// 60fps (`1/60s ± kFastSimDtJitterSec`) physics ticks within
+/// [kFastSimFrameBudgetMs]ms, and [kFastSimBatchRuns] runs execute back-to-back.
+const bool kFastSimEnabled = kDebugMode && false;
+const int kFastSimMaxStepsPerFrame = 2000;
+const int kFastSimFrameBudgetMs = 200;
+const double kFastSimDtJitterSec = 0.002;
+const int kFastSimBatchRuns = 10;
 
 class CustomGame extends Forge2DGame<CustomWorld>
     with
@@ -125,6 +137,115 @@ class CustomGame extends Forge2DGame<CustomWorld>
   /// Evaluates whether the simulation frame is ready, running, and active inside the widget tree.
   bool get isLive => !isPaused && isLoaded && isMounted && timeScale != 0;
 
+  // --- Fast-forward batch simulator state ---
+  final Random _fastSimRng = Random();
+  final Stopwatch _fastSimFrameClock = Stopwatch();
+  final List<({bool won, int rem, int deaths, double timeSec})>
+  _fastSimResults = <({bool won, int rem, int deaths, double timeSec})>[];
+  bool _fastSimHandledEnd = false;
+  bool _fastSimResetting = false;
+
+  @override
+  void update(double dt) {
+    final bool fastSteppable =
+        playState == PlayState.gaming || playState == PlayState.flourish;
+    if (!kFastSimEnabled ||
+        _fastSimResetting ||
+        !fastSteppable ||
+        !isLive ||
+        session.isWonOrLost) {
+      super.update(dt);
+      _checkFastSimRunEnd();
+      return;
+    }
+
+    _fastSimFrameClock
+      ..reset()
+      ..start();
+    const double baseDt = 1.0 / 60.0;
+    final int deathsBefore = session.numberOfDeathsNotifier.value;
+    for (int i = 0; i < kFastSimMaxStepsPerFrame; i++) {
+      final double jitter =
+          (_fastSimRng.nextDouble() * 2.0 - 1.0) * kFastSimDtJitterSec;
+      super.update(baseDt + jitter);
+      if (session.isWonOrLost ||
+          session.numberOfDeathsNotifier.value != deathsBefore) {
+        break;
+      }
+      if (_fastSimFrameClock.elapsedMilliseconds >= kFastSimFrameBudgetMs) {
+        break;
+      }
+    }
+    _checkFastSimRunEnd();
+  }
+
+  @override
+  void render(Canvas canvas) {
+    final bool fastSteppable =
+        playState == PlayState.gaming || playState == PlayState.flourish;
+    if (kFastSimEnabled && fastSteppable && !session.isWonOrLost) {
+      return;
+    }
+    super.render(canvas);
+  }
+
+  void _checkFastSimRunEnd() {
+    if (!kFastSimEnabled || !session.isWonOrLost || _fastSimHandledEnd) return;
+    _fastSimHandledEnd = true;
+    final bool won = world.pellets.winState;
+    final int rem = world.pellets.pelletsRemainingNotifier.value;
+    final int deaths = session.numberOfDeathsNotifier.value;
+    final double timeSec = session.stopwatchMilliSeconds / 1000.0;
+    _fastSimResults.add((won: won, rem: rem, deaths: deaths, timeSec: timeSec));
+    final int runNum = _fastSimResults.length;
+    debugPrint(
+      '[FASTSIM RUN $runNum/$kFastSimBatchRuns L${level.number}] '
+      '${won ? 'WIN' : 'LOSE'} rem=$rem d=$deaths t=${timeSec.toStringAsFixed(1)}s',
+    );
+    if (runNum < kFastSimBatchRuns) {
+      _fastSimResetting = true;
+      Future<void>.microtask(() async {
+        dialogs.clean();
+        await reset();
+        _startGame();
+        playState = PlayState.gaming;
+        _fastSimResetting = false;
+        _fastSimHandledEnd = false;
+      });
+    } else {
+      int wins = 0;
+      int sumRem = 0;
+      int sumDeaths = 0;
+      double sumTime = 0;
+      double sumWinTime = 0;
+      for (final ({bool won, int rem, int deaths, double timeSec}) r
+          in _fastSimResults) {
+        if (r.won) {
+          wins++;
+          sumWinTime += r.timeSec;
+        }
+        sumRem += r.rem;
+        sumDeaths += r.deaths;
+        sumTime += r.timeSec;
+      }
+      final double avgRem = sumRem / runNum;
+      final double avgDeaths = sumDeaths / runNum;
+      final double avgTime = sumTime / runNum;
+      final String avgWinTimeStr = wins == 0
+          ? '-'
+          : '${(sumWinTime / wins).toStringAsFixed(1)}s';
+      debugPrint(
+        '[FASTSIM SUMMARY L${level.number}] '
+        'wins=$wins/$runNum (${(wins * 100 / runNum).toStringAsFixed(0)}%) '
+        'avgRem=${avgRem.toStringAsFixed(1)} '
+        'avgDeaths=${avgDeaths.toStringAsFixed(2)} '
+        'avgTime=${avgTime.toStringAsFixed(1)}s '
+        'avgWinTime=$avgWinTimeStr',
+      );
+      _fastSimResults.clear();
+    }
+  }
+
   @override
   Color backgroundColor() => Palette.background.color;
 
@@ -169,6 +290,9 @@ class CustomGame extends Forge2DGame<CustomWorld>
 
   @override
   Future<void> onLoad() async {
+    if (kFastSimEnabled) {
+      audioController.forceMute = true;
+    }
     await super.onLoad();
     bugFixes();
     await reset(firstRun: true, showStartDialog: true);

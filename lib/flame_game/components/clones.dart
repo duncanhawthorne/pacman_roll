@@ -39,9 +39,10 @@ mixin Clone on GameCharacter {
   @override
   void update(double dt) {
     assert(isClone); //i.e. no cascade of clones
-    assert(original != null);
-    assert(!original!.isRemoving);
-    assert(original!.isMounted);
+    if (original == null || original!.isRemoving || !original!.isMounted) {
+      removeFromParent();
+      return;
+    }
     updateCloneFrom(original!);
     super.update(dt); // must call to have sprite animations
   }
