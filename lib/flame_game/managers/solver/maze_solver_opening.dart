@@ -11,26 +11,26 @@ extension _MazeSolverOpening on MazeSolver {
     (23, 22), // 1..8: right along row 23..24 to right highway
     (1, 22), // 9..31: straight up col 22 highway to top row
     (1, 16), // 32..33: left along top-right row to center wall
-    (6, 16), // 34: down inner-right corridor to row 5..6
+    (5, 16), // 34: down inner-right corridor to row 5
     (6, 27), // 35: right along row 5..6 to far-right wall
     (9, 27), // 36: down far-right outer edge to right-middle alcove
     (9, 23), // 37: left across right-middle alcove to col 22..23
     (1, 23), // 38: up col 22..23 highway to top row
     (1, 27), // 39: right along row 1 to top-right corner
     (5, 27), // 40: down far-right outer edge to row 5
-    (5, 2), // 41..42: full-width sweep left along row 5..6 to far-left wall
+    (5, 2), // 41..42: full-width sweep left along row 5 to far-left wall
     (9, 2), // 43: down far-left outer edge to row 8..9
     (9, 7), // 44: right into left-middle alcove to col 7
     (1, 7), // 45: up left vertical highway to top row
     (1, 13), // 46: right along top-left row to center wall
     (6, 13), // 47: down inner-left corridor to row 5..6
-    (6, 2), // 48: sweep left along row 6 to far-left wall
+    (5, 2), // 48: sweep left along row 5 to far-left wall
     (1, 2), // 49: up far-left outer edge to top-left corner
     (1, 13), // 50..51: right along row 1 to inner-left corridor
     (6, 13), // 52: down inner-left corridor to row 6
     (6, 10), // 53: left along row 6 to top of left cage pocket
     (9, 10), // 54: drop down into left cage pocket
-    (9, 13), // 55: sweep right across left cage pocket
+    (8, 13), // 55: sweep right across left cage pocket (row 8)
     (8, 10), // 56: sweep back left out of left cage pocket
     (5, 10), // 57: climb up to row 5
     (5, 19), // 58: sweep right across row 5 to top of right cage pocket

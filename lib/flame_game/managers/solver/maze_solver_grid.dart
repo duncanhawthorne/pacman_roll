@@ -169,6 +169,27 @@ extension _MazeSolverGrid on MazeSolver {
     return totalWeight > 0 ? belowWeight / totalWeight : 1.0;
   }
 
+  /// Wraps a horizontal grid delta `dc` across the left/right portal tunnel.
+  double _wrappedDc(double dc) {
+    if (dc.abs() > _cols * 0.5) {
+      return dc - dc.sign * _cols;
+    }
+    return dc;
+  }
+
+  /// Wraps a horizontal world delta `(xTo - xFrom) / bw` across the portal.
+  double _wrappedDxBlocks(double xFrom, double xTo, double bw) {
+    return _wrappedDc((xTo - xFrom) / bw);
+  }
+
+  /// Euclidean distance in blocks between [a] and [b], respecting horizontal
+  /// portal wrap-around.
+  double _wrappedDistBlocks(Vector2 a, Vector2 b, double bw) {
+    final double dx = _wrappedDxBlocks(a.x, b.x, bw);
+    final double dy = (b.y - a.y) / bw;
+    return sqrt(dx * dx + dy * dy);
+  }
+
   void _updateGhostVelocities(List<Ghost> ghosts, double dt) {
     if (dt <= 0) return;
     final double bw = maze.dimensions.blockWidth;
@@ -179,7 +200,7 @@ extension _MazeSolverGrid on MazeSolver {
     for (final Ghost g in ghosts) {
       final Vector2? prev = _ghostLastPos[g];
       if (prev != null) {
-        final double vx = (g.position.x - prev.x) / bw / dt;
+        final double vx = _wrappedDxBlocks(prev.x, g.position.x, bw) / dt;
         final double vy = (g.position.y - prev.y) / bw / dt;
         final Vector2 vel = _ghostVelBlocks.putIfAbsent(g, Vector2.zero);
         vel.setValues(vel.x * 0.6 + vx * 0.4, vel.y * 0.6 + vy * 0.4);

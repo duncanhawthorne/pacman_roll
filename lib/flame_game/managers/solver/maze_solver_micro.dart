@@ -26,7 +26,7 @@ extension _MazeSolverMicro on MazeSolver {
         <({double r, double c, double vx, double vy, bool isSpawning})>[];
     final List<(Ghost, double)> nearby = <(Ghost, double)>[];
     for (final Ghost g in dangerGhosts) {
-      final double dBlocks = pac.position.distanceTo(g.position) / bw;
+      final double dBlocks = _wrappedDistBlocks(pac.position, g.position, bw);
       if (dBlocks <= MazeSolver._simGhostRangeBlocks) {
         nearby.add((g, dBlocks));
       }
@@ -47,7 +47,7 @@ extension _MazeSolverMicro on MazeSolver {
     // static hazards in the rollout so Pacman immediately vacates the landing
     // cell instead of assuming gravity will slide the flying ghost away.
     for (final Vector2 spnTarget in _spawningGhostTargets()) {
-      final double dBlocks = pac.position.distanceTo(spnTarget) / bw;
+      final double dBlocks = _wrappedDistBlocks(pac.position, spnTarget, bw);
       if (dBlocks <= MazeSolver._simGhostRangeBlocks) {
         final (double sr, double sc) = _worldToGridFloat(spnTarget);
         simGhosts.add((r: sr, c: sc, vx: 0, vy: 0, isSpawning: true));
@@ -62,21 +62,22 @@ extension _MazeSolverMicro on MazeSolver {
         ? _worldToGridFloat(maze.dimensions.ghostStart)
         : null;
 
-    // Direct cage-pocket rapid exit: when Pacman is in the left or right
-    // row-8 cage pocket and `seekAngle` is pointing outward (+/-68 deg) with
-    // no landed ghost blocking the exit (`gSteps >= 4`), commit directly to
-    // `seekAngle` so MPC rotation-lag from the opposite wall (-112 deg)
-    // doesn't pin Pacman into the dead-end at (13,8) or (16,8).
+    // Direct cage-pocket rapid exit: only while still inside the horizontal
+    // inner pocket (rows 8..9, cols 11..13 on left or 16..18 on right) and
+    // `seekAngle` is pointing outward with no landed ghost blocking (`gSteps >= 4`).
+    // Once Pacman reaches the outer vertical shaft (col 10 or col 19), hand
+    // control back to normal MPC so climbing up to row 5 happens only when safe.
     if (spawnPointHazard != null && gSteps >= 4) {
       final (double pr0, double pc0) = _worldToGridFloat(pac.position);
-      final bool inCageRow =
-          pr0 >= spawnPointHazard.$1 - 4.5 &&
+      final bool inHorizontalInnerPocket =
+          pr0 >= spawnPointHazard.$1 - 3.5 &&
           pr0 <= spawnPointHazard.$1 - 1.5 &&
-          (pc0 - spawnPointHazard.$2).abs() <= 5.5;
+          pc0 > spawnPointHazard.$2 - 4.5 &&
+          pc0 < spawnPointHazard.$2 + 3.5;
       final bool exitingOutward =
           (pc0 < spawnPointHazard.$2 && sin(seekAngle) > 0.7) ||
           (pc0 > spawnPointHazard.$2 && sin(seekAngle) < -0.7);
-      if (inCageRow && exitingOutward) {
+      if (inHorizontalInnerPocket && exitingOutward) {
         _mode = _SolverMode.sweep;
         _lastMicroReason = 'cageExit';
         _lastEmergencyEvade = false;
@@ -260,7 +261,12 @@ extension _MazeSolverMicro on MazeSolver {
               -MazeSolver._simMaxSpeedBlocks,
               MazeSolver._simMaxSpeedBlocks,
             );
-            final double nextGc = gc[i] + gvx[i] * MazeSolver._simDt;
+            double nextGc = gc[i] + gvx[i] * MazeSolver._simDt;
+            if (nextGc < 0) {
+              nextGc += _cols;
+            } else if (nextGc >= _cols) {
+              nextGc -= _cols;
+            }
             bool blockedX = false;
             if (_isGridFloatPassable(gr[i], nextGc)) {
               gc[i] = nextGc;
@@ -282,7 +288,7 @@ extension _MazeSolverMicro on MazeSolver {
           }
 
           final double dr = pr - gr[i];
-          final double dc = pc - gc[i];
+          final double dc = _wrappedDc(pc - gc[i]);
           double sep = sqrt(dr * dr + dc * dc);
           final bool midOpen =
               sep >= 6.0 ||
@@ -366,7 +372,7 @@ extension _MazeSolverMicro on MazeSolver {
           candBelowRatio * 0.5 + nextSeekBelowRatio * 0.5;
       double aboveGhostsScore = 0;
       for (int i = 0; i < nG; i++) {
-        final double dc = gc[i] - pc;
+        final double dc = _wrappedDc(gc[i] - pc);
         final double dr = gr[i] - pr;
         final double dist = sqrt(dr * dr + dc * dc);
         if (dist > 0.1) {
@@ -378,11 +384,10 @@ extension _MazeSolverMicro on MazeSolver {
 
       double endMinSep = 99.9;
       for (int i = 0; i < nG; i++) {
-        final double dr = pr - gr[i];
-        final double dc = pc - gc[i];
+        final double dr = gr[i] - pr;
+        final double dc = _wrappedDc(gc[i] - pc);
         double sep = sqrt(dr * dr + dc * dc);
-        if (sep < 5.0 &&
-            !_isGridFloatPassable((pr + gr[i]) * 0.5, (pc + gc[i]) * 0.5)) {
+        if (sep < 5.0 && !_isGridFloatPassable(pr + dr * 0.5, pc + dc * 0.5)) {
           sep += 4.0;
         }
         if (sep < endMinSep) {
@@ -410,11 +415,11 @@ extension _MazeSolverMicro on MazeSolver {
 
       for (int i = 0; i < nG; i++) {
         final double dr = gr[i] - pr;
-        final double dc = gc[i] - pc;
+        final double dc = _wrappedDc(gc[i] - pc);
         final double dist = sqrt(dr * dr + dc * dc);
         if (dist > 0.1 &&
             dist < 8.0 &&
-            _isGridFloatPassable((pr + gr[i]) * 0.5, (pc + gc[i]) * 0.5)) {
+            _isGridFloatPassable(pr + dr * 0.5, pc + dc * 0.5)) {
           final double relVx = pvx - gvx[i];
           final double relVy = pvy - gvy[i];
           final double closing = (relVx * dc + relVy * dr) / dist;
@@ -537,13 +542,28 @@ extension _MazeSolverMicro on MazeSolver {
       score += (startWpDist - endWpDist) * 6.0;
       score += cos(off) * 6.0;
 
-      // Crowded-board speed cap: avoid launching at 20+ blocks/s down a blind
-      // corridor when 10+ ghosts are on the board (faster than we can rotate
-      // to brake).
-      if (dangerGhosts.length >= 10) {
-        final double endSpd = sqrt(pvx * pvx + pvy * pvy);
-        if (endSpd > 12.0) {
-          score -= (endSpd - 12.0) * 4.0;
+      // Crowded-board speed cap & same-corridor collision-course penalty:
+      // prevent MPC / evade(hold) from blasting at 15-20 blocks/s down a long
+      // corridor straight into a ghost ahead faster than we can brake.
+      final double endSpd = sqrt(pvx * pvx + pvy * pvy);
+      if (dangerGhosts.length >= 10 && endSpd > 8.5) {
+        score -= (endSpd - 8.5) * 18.0;
+      }
+      if (endSpd > 7.0 && nG > 0) {
+        final double vux = pvx / endSpd;
+        final double vuy = pvy / endSpd;
+        final double stopLookahead = (endSpd * 0.85 + 2.0).clamp(7.0, 16.0);
+        for (int i = 0; i < nG; i++) {
+          double dc = gc[i] - pc;
+          if (dc.abs() > _cols * 0.5) dc -= dc.sign * _cols;
+          final double dr = gr[i] - pr;
+          final double along = dc * vux + dr * vuy;
+          final double perp = (dc * (-vuy) + dr * vux).abs();
+          if (along > 0.5 && along <= stopLookahead && perp <= 1.35) {
+            final double urgency = ((stopLookahead - along) / stopLookahead)
+                .clamp(0.2, 1.0);
+            score -= (endSpd - 7.0) * 24.0 * urgency;
+          }
         }
       }
 

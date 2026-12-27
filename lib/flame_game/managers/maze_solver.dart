@@ -29,6 +29,15 @@ part 'solver/maze_solver_seek.dart';
 
 enum _SolverMode { sweep, reposition, superSeek, stuck }
 
+typedef _GhostThreat = ({
+  Ghost ghost,
+  int x,
+  int y,
+  int riskPct,
+  int prev1sRiskPct,
+  double highRiskSec,
+});
+
 /// Automated two-layer (Macro + Micro) solver that rotates the maze to collect
 /// all pellets while avoiding ghosts under shared-gravity physics.
 ///
@@ -128,6 +137,11 @@ class MazeSolver extends BaseComponent
   double _lastSpeedBlocksPerSec = 0;
   final Map<Ghost, Vector2> _ghostLastPos = <Ghost, Vector2>{};
   final Map<Ghost, Vector2> _ghostVelBlocks = <Ghost, Vector2>{};
+  final Map<Ghost, Queue<(double, int)>> _ghostRiskHistory =
+      <Ghost, Queue<(double, int)>>{};
+  List<_GhostThreat> _lastTopThreats = <_GhostThreat>[];
+  String _pendingDeathAnalysis = '';
+  bool _capturedDeathSnapshot = false;
   final Queue<((int, int), double)> _recentTrail =
       Queue<((int, int), double)>();
   double _elapsedSec = 0;
@@ -192,6 +206,10 @@ class MazeSolver extends BaseComponent
     _lastSpeedBlocksPerSec = 0;
     _ghostLastPos.clear();
     _ghostVelBlocks.clear();
+    _ghostRiskHistory.clear();
+    _lastTopThreats = <_GhostThreat>[];
+    _pendingDeathAnalysis = '';
+    _capturedDeathSnapshot = false;
     _recentTrail.clear();
     _elapsedSec = 0;
     _lastProgressPos.setZero();
@@ -215,6 +233,24 @@ class MazeSolver extends BaseComponent
   void update(double dt) {
     super.update(dt);
     if (!enabled) return;
+
+    // Capture collision-frame death analysis even when playState transitions
+    // to PlayState.flourish on the death tick (before deathReset moves Pacman
+    // and ghosts back to spawn).
+    if (world.pacmans.pacmanList.isNotEmpty) {
+      final Pacman pacCheck = world.pacmans.pacmanList.first;
+      if (pacCheck.current == CharacterState.dead && !_capturedDeathSnapshot) {
+        _capturedDeathSnapshot = true;
+        _ensureGridCache();
+        _pendingDeathAnalysis = _buildDeathAnalysis(
+          pacCheck.position,
+          _dangerousGhosts(),
+        );
+      } else if (pacCheck.current != CharacterState.dead) {
+        _capturedDeathSnapshot = false;
+      }
+    }
+
     if (!game.isLive || game.playState != PlayState.gaming) return;
 
     _ensureGridCache();
@@ -240,7 +276,8 @@ class MazeSolver extends BaseComponent
     final Pacman pac = world.pacmans.pacmanList.first;
     final double bw = maze.dimensions.blockWidth;
     if (dt > 0 && !_lastTickPos.isZero()) {
-      final double vx = (pac.position.x - _lastTickPos.x) / bw / dt;
+      final double vx =
+          _wrappedDxBlocks(_lastTickPos.x, pac.position.x, bw) / dt;
       final double vy = (pac.position.y - _lastTickPos.y) / bw / dt;
       _pacVelBlocks.setValues(
         _pacVelBlocks.x * 0.6 + vx * 0.4,
@@ -286,6 +323,10 @@ class MazeSolver extends BaseComponent
       return _formatAllGhosts(dangerGhosts, pacBfs.dist);
     }
 
+    if (pac.current != CharacterState.dead) {
+      _updateGhostThreats(pac.position, dangerGhosts);
+    }
+
     // Detect death event and sync angle after respawn flourish.
     final int deaths = game.session.numberOfDeathsNotifier.value;
     if (deaths > _lastDeaths) {
@@ -295,7 +336,9 @@ class MazeSolver extends BaseComponent
         pacPos: pac.position,
         ghostCount: dangerGhosts.length,
         ghostsStr: getGhostsStr(),
+        deathAnalysis: _pendingDeathAnalysis,
       );
+      _pendingDeathAnalysis = '';
       _currentAngle = 0;
       _desiredAngle = 0;
       _pacVelBlocks.setZero();

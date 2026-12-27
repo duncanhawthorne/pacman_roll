@@ -54,10 +54,11 @@ extension _MazeSolverSeek on MazeSolver {
     double steerX = ux - brakeX;
     double steerY = uy - brakeY;
 
-    // Straightaway ghost-ahead speed cap: if a ghost is ahead in the same
-    // corridor within ~8.5 cells, lower cruiseLimit early so Pacman brakes
-    // smoothly instead of blasting into it at spd=20+.
+    // Straightaway ghost-ahead speed cap: scale lookahead with current speed
+    // so Pacman brakes well before reaching a ghost further down a long
+    // corridor (at spd=18, stopping + rotation lead needs ~15 cells).
     final double bw = maze.dimensions.blockWidth;
+    final double aheadRange = max(8.5, vDotU * 0.85 + 2.0).clamp(8.5, 18.0);
     double minGhostAhead = 99.0;
     for (final Ghost g in world.ghosts.ghostList) {
       if (g.current == CharacterState.scared ||
@@ -65,12 +66,12 @@ extension _MazeSolverSeek on MazeSolver {
           g.current == CharacterState.dead) {
         continue;
       }
-      final double gdx = (g.position.x - pacPos.x) / bw;
+      final double gdx = _wrappedDxBlocks(pacPos.x, g.position.x, bw);
       final double gdy = (g.position.y - pacPos.y) / bw;
       final double along = gdx * ux + gdy * uy;
       final double perp = (gdx * (-uy) + gdy * ux).abs();
       if (along > 0.5 &&
-          along <= 8.5 &&
+          along <= aheadRange &&
           perp <= 1.35 &&
           along < minGhostAhead) {
         minGhostAhead = along;
@@ -79,8 +80,15 @@ extension _MazeSolverSeek on MazeSolver {
     double cruiseLimit = _lastMacroPhase == 'end'
         ? 6.5
         : (earlySprint ? 18.0 : 9.0);
-    if (minGhostAhead < 8.5) {
-      cruiseLimit = min(cruiseLimit, (minGhostAhead * 0.85).clamp(3.0, 6.5));
+    final int activeGhostCount = _dangerousGhosts().length;
+    if (activeGhostCount >= 10) {
+      cruiseLimit = min(cruiseLimit, stepsToTurn <= 3 ? 6.5 : 7.8);
+    }
+    if (minGhostAhead < aheadRange) {
+      cruiseLimit = min(
+        cruiseLimit,
+        ((minGhostAhead - 2.0) * 0.65).clamp(2.5, 6.5),
+      );
     }
 
     if (nextLegAngle != null && wallStopTurn) {
@@ -179,23 +187,27 @@ extension _MazeSolverSeek on MazeSolver {
       }
     }
 
-    // Cage-pocket rapid exit maneuver: when leaving the left or right row-8
-    // pocket directly above the fixed ghost spawner:
+    // Cage-pocket rapid exit maneuver: only while in the horizontal inner
+    // pocket (cols 11..13 on left, cols 16..18 on right) directly above the
+    // fixed ghost spawner:
     // - Near the inner drop-holes (cols 12..13 on left, 16..17 on right),
     //   press outward-and-slightly-UP (~+/-104 deg) against the row-7 ceiling
     //   so Pacman NEVER drops down the hole into the ghost spawner at row 11.
-    // - Once clear of the inner hole (outer side of the pocket), tilt outward-
-    //   and-slightly-DOWN (~+/-68 deg) so Pacman rolls rapidly away while
-    //   gravity keeps ghosts pinned below.
+    // - Once clear of the inner hole (col 11 on left, col 18 on right), tilt
+    //   outward-and-slightly-DOWN (~+/-68 deg) to reach the outer shaft.
+    // Once at the outer vertical shaft (col 10 or col 19), stop overriding so
+    // normal MPC handles climbing up to row 5 safely around ghosts.
     if (game.level.multipleSpawningGhosts && !game.level.homingGhosts) {
       final (int pr, int pc) = _worldToCell(pacPos);
       final (int spR, int spC) = _worldToCell(maze.dimensions.ghostStart);
-      if (pr >= spR - 4 && pr <= spR - 1 && (pc - spC).abs() <= 5) {
+      if (pr >= spR - 3 && pr <= spR - 1) {
+        final bool inLeftInner = pc >= spC - 4 && pc <= spC - 2;
+        final bool inRightInner = pc >= spC + 1 && pc <= spC + 3;
         final bool overInnerHole = (pc - spC).abs() <= 3;
-        if (pc < spC && steerX < -0.2) {
+        if (inLeftInner && steerX < -0.2) {
           steerX = overInnerHole ? -0.97 : -0.93;
           steerY = overInnerHole ? -0.24 : 0.37;
-        } else if (pc > spC && steerX > 0.2) {
+        } else if (inRightInner && steerX > 0.2) {
           steerX = overInnerHole ? 0.97 : 0.93;
           steerY = overInnerHole ? -0.24 : 0.37;
         }
