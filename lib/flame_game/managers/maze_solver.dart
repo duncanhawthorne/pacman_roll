@@ -17,10 +17,15 @@ import '../effects/rotate_effect.dart';
 import '../maze/maze.dart';
 import '../maze/maze_layout.dart';
 
+part 'solver/maze_solver_blocks.dart';
 part 'solver/maze_solver_debug.dart';
 part 'solver/maze_solver_grid.dart';
+part 'solver/maze_solver_logging.dart';
 part 'solver/maze_solver_macro.dart';
 part 'solver/maze_solver_micro.dart';
+part 'solver/maze_solver_opening.dart';
+part 'solver/maze_solver_pathing.dart';
+part 'solver/maze_solver_seek.dart';
 
 enum _SolverMode { sweep, reposition, superSeek, stuck }
 
@@ -28,10 +33,15 @@ enum _SolverMode { sweep, reposition, superSeek, stuck }
 /// all pellets while avoiding ghosts under shared-gravity physics.
 ///
 /// Split into logical parts under `solver/`:
-/// - [maze_solver_grid.dart]: Grid cache, coordinate transforms, ghost helpers, BFS.
-/// - [maze_solver_macro.dart]: Macro strategy (where to go: sweep blocks & targets).
-/// - [maze_solver_micro.dart]: Micro strategy (how to rotate: seek & shared-gravity rollout).
-/// - [maze_solver_debug.dart]: Terminal telemetry & visual debug overlays.
+/// - `maze_solver_grid.dart`: Grid cache, coordinate transforms, ghost spatial/velocity helpers.
+/// - `maze_solver_pathing.dart`: Cost-weighted BFS, waypoint extraction, turn-profile analysis.
+/// - `maze_solver_opening.dart`: Scripted opening route & top-down cage-pocket attack.
+/// - `maze_solver_blocks.dart`: Multi-pellet sweep block planning & disconnected-line chaining.
+/// - `maze_solver_macro.dart`: Macro target selection orchestrator.
+/// - `maze_solver_seek.dart`: Velocity-compensated seek angle, turn braking, corridor herding, cage exit.
+/// - `maze_solver_micro.dart`: Short-horizon shared-gravity MPC rollout & mode selection.
+/// - `maze_solver_logging.dart`: Terminal telemetry logging.
+/// - `maze_solver_debug.dart`: On-board visual debug overlays.
 class MazeSolver extends BaseComponent
     with HasWorldRef<CustomWorld>, HasGameRef<CustomGame> {
   late final CustomGame game = gameRef;
