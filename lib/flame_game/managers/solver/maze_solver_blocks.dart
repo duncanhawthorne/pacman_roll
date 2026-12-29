@@ -217,7 +217,9 @@ extension _MazeSolverBlocks on MazeSolver {
         final double fux = fdx / fLen;
         final double fuy = fdy / fLen;
         if (speed > 1.5) {
-          flowBonus += (fux * vxNorm + fuy * vyNorm) * 6.0;
+          flowBonus +=
+              (fux * vxNorm + fuy * vyNorm) *
+              (game.level.homingGhosts ? 9.0 : 6.0);
         }
         flowBonus += (fux * curGx + fuy * curGy) * 4.5;
       }
@@ -261,18 +263,18 @@ extension _MazeSolverBlocks on MazeSolver {
           seed.$2 <= 5 ||
           seed.$2 >= _cols - 6;
       final double cornerFirstBonus = (earlyGame && isOuterCorner) ? 6.0 : 0.0;
-      // Homing-ghost trail-heat penalty: discourage doubling back into our
-      // recent breadcrumb trail where homing ghosts are about to spawn.
+      // Homing-ghost trail-heat penalty: strongly discourage doubling back
+      // into our recent 0.5s breadcrumb wake where homing ghosts spawn.
       double trailHeatPenalty = 0.0;
       if (trailSet.isNotEmpty) {
         if (trailSet.contains(seed)) {
-          trailHeatPenalty += 10.0;
+          trailHeatPenalty += 16.0;
         }
         int trailHits = 0;
         for (final (int, int) rc in routePellets) {
           if (trailSet.contains(rc)) trailHits++;
         }
-        trailHeatPenalty += trailHits * 1.5;
+        trailHeatPenalty += trailHits * 3.0;
       }
       // Corridor ghost-train congestion penalty: penalize sweeping into a
       // corridor packed with multiple ghosts rolling along or near the block.

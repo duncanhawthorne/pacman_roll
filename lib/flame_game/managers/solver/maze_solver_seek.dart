@@ -19,6 +19,7 @@ extension _MazeSolverSeek on MazeSolver {
     double? nextLegAngle,
     bool wallStopTurn = false,
     bool earlySprint = false,
+    double dt = 1 / 60,
   }) {
     final Vector2 targetWorld = _cellToWorld(cell.$1, cell.$2);
     double dx = targetWorld.x - pacPos.x;
@@ -63,7 +64,8 @@ extension _MazeSolverSeek on MazeSolver {
     for (final Ghost g in world.ghosts.ghostList) {
       if (g.current == CharacterState.scared ||
           g.current == CharacterState.scaredIsh ||
-          g.current == CharacterState.dead) {
+          g.current == CharacterState.dead ||
+          g.current == CharacterState.spawning) {
         continue;
       }
       final double gdx = _wrappedDxBlocks(pacPos.x, g.position.x, bw);
@@ -77,12 +79,29 @@ extension _MazeSolverSeek on MazeSolver {
         minGhostAhead = along;
       }
     }
+    // Also brake for flying/spawning ghosts whose landing target is ahead in
+    // this corridor and landing soon (<= 0.75s).
+    for (final ({Vector2 pos, double landInSec}) spn
+        in _spawningGhostsWithEta()) {
+      if (spn.landInSec > 0.75) continue;
+      final double gdx = _wrappedDxBlocks(pacPos.x, spn.pos.x, bw);
+      final double gdy = (spn.pos.y - pacPos.y) / bw;
+      final double along = gdx * ux + gdy * uy;
+      final double perp = (gdx * (-uy) + gdy * ux).abs();
+      if (along > 0.5 &&
+          along <= aheadRange &&
+          perp <= 1.35 &&
+          along < minGhostAhead) {
+        minGhostAhead = along;
+      }
+    }
     double cruiseLimit = _lastMacroPhase == 'end'
         ? 6.5
-        : (earlySprint ? 18.0 : 9.0);
+        : (earlySprint ? 18.0 : (game.level.homingGhosts ? 10.5 : 9.0));
     final int activeGhostCount = _dangerousGhosts().length;
     if (activeGhostCount >= 10) {
-      cruiseLimit = min(cruiseLimit, stepsToTurn <= 3 ? 6.5 : 7.8);
+      final double crowdedStraight = game.level.homingGhosts ? 9.0 : 7.8;
+      cruiseLimit = min(cruiseLimit, stepsToTurn <= 3 ? 6.5 : crowdedStraight);
     }
     if (nextLegAngle != null && !wallStopTurn && stepsToTurn <= 8) {
       cruiseLimit = min(cruiseLimit, (stepsToTurn * 1.15).clamp(4.0, 9.0));
@@ -182,29 +201,185 @@ extension _MazeSolverSeek on MazeSolver {
       }
     }
 
+    // Homing-ghost column-funneling (Level 7-10): keep Pacman moving along a
+    // continuous arc, while using wall-backed corridors and brief corner/wall
+    // pauses (<= 0.40s) to nudge nearby same-half ghosts onto the left/right
+    // vertical drain highways (col 7 / col 22) and drop them away from Pacman.
+    bool homingFunnelHandled = false;
+    if (game.level.homingGhosts) {
+      _funnelCooldownSec = max(0.0, _funnelCooldownSec - dt);
+      if (!_lastFunnelPos.isZero() &&
+          pacPos.distanceTo(_lastFunnelPos) >= 3.5 * bw) {
+        _funnelPauseSec = 0;
+      }
+
+      final (int pr, int pc) = _worldToCell(pacPos);
+      final bool drainDown = _lastMacroPhase != 'bot' && pr <= 10;
+      final bool drainUp = _lastMacroPhase == 'bot' && pr >= 18;
+      if (drainDown || drainUp) {
+        final List<Ghost> activeGhosts = _dangerousGhosts();
+        int? bestFunnelDc;
+        double bestFunnelMetric = double.infinity;
+        for (final Ghost g in activeGhosts) {
+          final (int gr, int gc) = _worldToCell(g.position);
+          final bool sameHalf = drainDown ? gr <= 11 : gr >= 18;
+          if (!sameHalf) continue;
+          final double sep = _wrappedDistBlocks(pacPos, g.position, bw);
+          if (sep < 2.8 || sep > 14.0) continue;
+          final int gdc = _drainDcAt(gr, gc, down: drainDown);
+          if (gdc.abs() > 5) continue;
+          final double metric = sep + gdc.abs() * 1.4;
+          if (metric < bestFunnelMetric) {
+            bestFunnelMetric = metric;
+            bestFunnelDc = gdc;
+          }
+        }
+
+        bool spawnNearPac = false;
+        for (final ({Vector2 pos, double landInSec}) spn
+            in _spawningGhostsWithEta()) {
+          if (spn.landInSec <= 0.80 &&
+              _wrappedDistBlocks(pacPos, spn.pos, bw) <= 4.2) {
+            spawnNearPac = true;
+            break;
+          }
+        }
+
+        final int awayDy = drainDown ? 1 : -1;
+        final int awayR = pr + awayDy;
+        final bool wallAway =
+            awayR < 0 || awayR >= _rows || !_passable[awayR][pc];
+        final bool wallLeft = !_passable[pr][(pc - 1 + _cols) % _cols];
+        final bool wallRight = !_passable[pr][(pc + 1) % _cols];
+        final bool pacOnDrainCol = _drainDcAt(pr, pc, down: drainDown) == 0;
+        bool usedCornerPause = false;
+
+        if (!pacOnDrainCol &&
+            wallAway &&
+            bestFunnelDc != null &&
+            !spawnNearPac) {
+          if (bestFunnelDc != 0) {
+            final int nudgeDx = bestFunnelDc.sign;
+            final bool wallInNudgeX = nudgeDx < 0 ? wallLeft : wallRight;
+            if (ux.abs() > 0.7 && nudgeDx * ux > 0.3 && stepsToTurn > 2) {
+              // Free continuous funneling: Pacman is already rolling in the
+              // exact nudge direction against a floor/ceiling wall, so tilt
+              // firmly to slide the ghost onto the drain column and drop it.
+              steerX = nudgeDx * 0.80;
+              steerY = awayDy * 0.60;
+              seekReason = 'funnelMove';
+              homingFunnelHandled = true;
+            } else if (wallInNudgeX &&
+                _funnelCooldownSec <= 0 &&
+                _funnelPauseSec < 0.40 &&
+                ((wallStopTurn && stepsToTurn <= 2) ||
+                    _lastSpeedBlocksPerSec < 4.5 ||
+                    _funnelPauseSec > 0)) {
+              // Brief corner-anchored nudge: walls block BOTH nudgeDx and
+              // awayDy so Pacman stays anchored while sliding the ghost onto
+              // the drain column mouth and tipping it away.
+              usedCornerPause = true;
+              _funnelPauseSec += dt;
+              _lastFunnelPos.setFrom(pacPos);
+              if (_funnelPauseSec >= 0.40) {
+                _funnelCooldownSec = 1.6;
+              }
+              steerX = nudgeDx * 0.82;
+              steerY = awayDy * 0.57;
+              seekReason = 'funnelCorner';
+              homingFunnelHandled = true;
+            }
+          } else {
+            // Ghost is already on top of a vertical drain column in our half!
+            if ((wallLeft || wallRight) &&
+                _funnelCooldownSec <= 0 &&
+                _funnelPauseSec < 0.40 &&
+                ((wallStopTurn && stepsToTurn <= 2) ||
+                    _lastSpeedBlocksPerSec < 4.5 ||
+                    _funnelPauseSec > 0)) {
+              // Brief corner-anchored drop: press gently into corner wall and
+              // pull straight away to flush the ghost down/up the chute.
+              final double sideSign = wallRight ? 1.0 : -1.0;
+              usedCornerPause = true;
+              _funnelPauseSec += dt;
+              _lastFunnelPos.setFrom(pacPos);
+              if (_funnelPauseSec >= 0.40) {
+                _funnelCooldownSec = 1.6;
+              }
+              steerX = sideSign * 0.32;
+              steerY = awayDy * 0.95;
+              seekReason = 'funnelDrop';
+              homingFunnelHandled = true;
+            } else if (ux.abs() > 0.8 && stepsToTurn > 2) {
+              // Keep rolling along the horizontal corridor while pulling the
+              // column-aligned ghost rapidly down/up the drain highway.
+              steerX = ux * 0.74;
+              steerY = awayDy * 0.67;
+              seekReason = 'funnelSweep';
+              homingFunnelHandled = true;
+            }
+          }
+        } else if (!pacOnDrainCol &&
+            uy.abs() > 0.8 &&
+            stepsToTurn > 2 &&
+            bestFunnelDc != null &&
+            bestFunnelDc != 0) {
+          // Riding a vertical leg beside a solid wall: press gently into that
+          // side wall to slide nearby ghosts horizontally onto a drain column.
+          final int nudgeDx = bestFunnelDc.sign;
+          final bool wallInNudgeX = nudgeDx < 0 ? wallLeft : wallRight;
+          if (wallInNudgeX) {
+            steerX += nudgeDx * 0.48;
+            seekReason = '$seekReason+vFunnel';
+            homingFunnelHandled = true;
+          }
+        }
+
+        if (!usedCornerPause && _funnelPauseSec > 0) {
+          if (_funnelPauseSec >= 0.15) {
+            _funnelCooldownSec = max(_funnelCooldownSec, 1.2);
+          }
+          _funnelPauseSec = 0;
+        }
+      }
+    }
+
     // General corridor ghost-herding tilt (all directions & orientations):
     // when sweeping along any straight corridor (horizontal or vertical), bias
     // gravity ~25 deg perpendicular to the corridor toward the ghost pack so
     // ghosts continuously drain away while Pacman rolls along the corridor.
     // Supported by a side wall OR skimming over side openings at speed
     // (vDotU >= 5.0) prevents Pacman from falling into perpendicular shafts.
-    if (stepsToTurn > 2) {
+    if (!homingFunnelHandled && stepsToTurn > 2) {
       final double nx = -uy;
       final double ny = ux;
       double herdSign = 0.0;
       final List<Ghost> activeGhosts = _dangerousGhosts();
-      final bool botPhaseFixedSpawner =
+      final bool multiSpawner = game.level.multipleSpawningGhosts;
+      final int pacRowNow = _worldToCell(pacPos).$1;
+      final bool homingTopDrain =
+          game.level.homingGhosts &&
+          _lastMacroPhase != 'bot' &&
+          pacRowNow <= 10;
+      final bool homingBotDrain =
+          game.level.homingGhosts &&
           _lastMacroPhase == 'bot' &&
-          game.level.multipleSpawningGhosts &&
-          !game.level.homingGhosts;
-      if (activeGhosts.isNotEmpty) {
+          pacRowNow >= 10;
+      if ((homingTopDrain || homingBotDrain) && ux.abs() > 0.8) {
+        // Half-aware drain tilt on homing levels, gated on Pacman actually
+        // being in that half so the opening dash along row 23 doesn't pull
+        // starting ghosts down across the col-22 highway.
+        final double targetY = homingBotDrain ? -1.0 : 1.0;
+        herdSign = (targetY * ny).sign;
+      } else if (activeGhosts.isNotEmpty) {
         double gxSum = 0;
         double gySum = 0;
         for (final Ghost g in activeGhosts) {
           gxSum += g.position.x - pacPos.x;
           gySum += g.position.y - pacPos.y;
         }
-        if (botPhaseFixedSpawner &&
+        if (multiSpawner &&
+            _lastMacroPhase == 'bot' &&
             ux.abs() > 0.8 &&
             gySum <= bw * 2.0 * activeGhosts.length) {
           // In 'bot' phase, keep gravity tilted slightly UP while sweeping

@@ -98,6 +98,10 @@ class MazeSolver extends BaseComponent
   int _cols = 0;
   List<List<bool>> _passable = <List<bool>>[];
   List<List<int>> _cellDegree = <List<int>>[];
+  List<List<int>> _downDrop = <List<int>>[];
+  List<List<int>> _upDrop = <List<int>>[];
+  List<List<int>> _downDrainDc = <List<int>>[];
+  List<List<int>> _upDrainDc = <List<int>>[];
 
   // --- Runtime state ---
   double _currentAngle = 0;
@@ -153,11 +157,14 @@ class MazeSolver extends BaseComponent
       Queue<((int, int), double)>();
   double _elapsedSec = 0;
 
-  // --- Stuck detection ---
+  // --- Stuck detection & brief homing corner-funnel budget ---
   final Vector2 _lastProgressPos = Vector2.zero();
   double _stuckElapsed = 0;
   double _recoveryRemaining = 0;
   double _recoveryAngle = 0;
+  double _funnelPauseSec = 0;
+  double _funnelCooldownSec = 0;
+  final Vector2 _lastFunnelPos = Vector2.zero();
 
   // --- Locked safe pellet blocks (primary + secondary non-overlapping routes) ---
   final List<(int, int)> _lockedBlockCells = <(int, int)>[];
@@ -227,6 +234,9 @@ class MazeSolver extends BaseComponent
     _stuckElapsed = 0;
     _recoveryRemaining = 0;
     _recoveryAngle = 0;
+    _funnelPauseSec = 0;
+    _funnelCooldownSec = 0;
+    _lastFunnelPos.setZero();
     _logTimer = 0;
     _initialPellets = 0;
     _lastDeaths = 0;
@@ -322,7 +332,10 @@ class MazeSolver extends BaseComponent
     _updateGhostVelocities(dangerGhosts, dt);
     _lastBelowPct = _computeBelowPct(pac.position, dangerGhosts, _currentAngle);
 
-    final List<List<int>> ghostDist = _computeGhostDistGrid(dangerGhosts);
+    final List<List<int>> ghostDist = _computeGhostDistGrid(
+      dangerGhosts,
+      pacPos: pac.position,
+    );
     final int gSteps = ghostDist[pacCell.$1][pacCell.$2];
 
     String getGhostsStr() {
@@ -354,6 +367,9 @@ class MazeSolver extends BaseComponent
       _recentTrail.clear();
       _stuckElapsed = 0;
       _recoveryRemaining = 0;
+      _funnelPauseSec = 0;
+      _funnelCooldownSec = 0;
+      _lastFunnelPos.setZero();
     }
 
     if (pac.current == CharacterState.dead ||
@@ -450,6 +466,7 @@ class MazeSolver extends BaseComponent
             nextLegAngle: macro.nextLegAngle,
             wallStopTurn: macro.wallStopTurn,
             earlySprint: earlySprint,
+            dt: dt,
           );
 
           // 2. MICRO LAYER: Two-mode control (sweep vs reposition).
@@ -470,7 +487,8 @@ class MazeSolver extends BaseComponent
     final bool fastTurn =
         _mode == _SolverMode.reposition ||
         _lastMicroReason == 'cageExit' ||
-        _lastMicroReason == 'cageGrab';
+        _lastMicroReason == 'cageGrab' ||
+        _lastSeekReason.startsWith('funnel');
     final double maxSpeed = fastTurn ? _evadeAngularSpeed : _seekAngularSpeed;
     final double shortestDiff = smallAngle(_desiredAngle - _currentAngle);
     double diff = shortestDiff;

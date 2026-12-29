@@ -35,6 +35,119 @@ extension _MazeSolverGrid on MazeSolver {
         return deg;
       }),
     );
+
+    // Precompute vertical drop depth and nearest cross-half drain column
+    // offset (e.g. col 7 and col 22 highways on _p1) along unbroken horizontal
+    // strips so the solver can funnel nearby ghosts onto vertical chutes.
+    _downDrop = List<List<int>>.generate(
+      _rows,
+      (_) => List<int>.filled(_cols, 0),
+    );
+    _upDrop = List<List<int>>.generate(
+      _rows,
+      (_) => List<int>.filled(_cols, 0),
+    );
+    for (int j = 0; j < _cols; j++) {
+      for (int i = _rows - 1; i >= 0; i--) {
+        if (!_passable[i][j]) continue;
+        _downDrop[i][j] = (i + 1 < _rows && _passable[i + 1][j])
+            ? _downDrop[i + 1][j] + 1
+            : 0;
+      }
+      for (int i = 0; i < _rows; i++) {
+        if (!_passable[i][j]) continue;
+        _upDrop[i][j] = (i - 1 >= 0 && _passable[i - 1][j])
+            ? _upDrop[i - 1][j] + 1
+            : 0;
+      }
+    }
+    final int downTargetRow = (_rows * 0.58).round();
+    final int upTargetRow = (_rows * 0.35).round();
+    const int maxDrainScan = 6;
+    _downDrainDc = List<List<int>>.generate(
+      _rows,
+      (_) => List<int>.filled(_cols, 99),
+    );
+    _upDrainDc = List<List<int>>.generate(
+      _rows,
+      (_) => List<int>.filled(_cols, 99),
+    );
+    for (int i = 0; i < _rows; i++) {
+      for (int j = 0; j < _cols; j++) {
+        if (!_passable[i][j]) continue;
+        if (i + _downDrop[i][j] >= downTargetRow) {
+          _downDrainDc[i][j] = 0;
+        } else {
+          int bestDc = 99;
+          bool leftOpen = true;
+          bool rightOpen = true;
+          for (int d = 1; d <= maxDrainScan; d++) {
+            if (leftOpen) {
+              final int lj = j - d;
+              if (lj < 0 || !_passable[i][lj]) {
+                leftOpen = false;
+              } else if (i + _downDrop[i][lj] >= downTargetRow) {
+                bestDc = -d;
+                break;
+              }
+            }
+            if (rightOpen) {
+              final int rj = j + d;
+              if (rj >= _cols || !_passable[i][rj]) {
+                rightOpen = false;
+              } else if (i + _downDrop[i][rj] >= downTargetRow) {
+                bestDc = d;
+                break;
+              }
+            }
+          }
+          _downDrainDc[i][j] = bestDc;
+        }
+
+        if (i - _upDrop[i][j] <= upTargetRow) {
+          _upDrainDc[i][j] = 0;
+        } else {
+          int bestDc = 99;
+          bool leftOpen = true;
+          bool rightOpen = true;
+          for (int d = 1; d <= maxDrainScan; d++) {
+            if (leftOpen) {
+              final int lj = j - d;
+              if (lj < 0 || !_passable[i][lj]) {
+                leftOpen = false;
+              } else if (i - _upDrop[i][lj] <= upTargetRow) {
+                bestDc = -d;
+                break;
+              }
+            }
+            if (rightOpen) {
+              final int rj = j + d;
+              if (rj >= _cols || !_passable[i][rj]) {
+                rightOpen = false;
+              } else if (i - _upDrop[i][rj] <= upTargetRow) {
+                bestDc = d;
+                break;
+              }
+            }
+          }
+          _upDrainDc[i][j] = bestDc;
+        }
+      }
+    }
+  }
+
+  /// Signed horizontal delta (`-6..+6`, `0` if on column, `99` if none) to the
+  /// nearest cross-half vertical drain column from `(r, c)`. Checks adjacent
+  /// vertical neighbors when `(r, c)` is a wall-edge rounding artifact.
+  int _drainDcAt(int r, int c, {required bool down}) {
+    if (_rows == 0 || _cols == 0) return 99;
+    final int cc = ((c % _cols) + _cols) % _cols;
+    final int rr = r.clamp(0, _rows - 1);
+    final List<List<int>> table = down ? _downDrainDc : _upDrainDc;
+    if (_passable[rr][cc]) return table[rr][cc];
+    if (rr > 0 && _passable[rr - 1][cc]) return table[rr - 1][cc];
+    if (rr + 1 < _rows && _passable[rr + 1][cc]) return table[rr + 1][cc];
+    return 99;
   }
 
   /// Maps a world position to continuous grid coordinates `(r, c)`.
@@ -124,6 +237,20 @@ extension _MazeSolverGrid on MazeSolver {
     return targets;
   }
 
+  /// Returns landing world positions and remaining flight seconds for all
+  /// currently flying/spawning ghosts.
+  List<({Vector2 pos, double landInSec})> _spawningGhostsWithEta() {
+    final List<({Vector2 pos, double landInSec})> out =
+        <({Vector2 pos, double landInSec})>[];
+    for (final Ghost g in world.ghosts.ghostList) {
+      if (g.current == CharacterState.spawning &&
+          g.spawnTargetPosition != null) {
+        out.add((pos: g.spawnTargetPosition!, landInSec: g.spawnRemainingSec));
+      }
+    }
+    return out;
+  }
+
   /// Returns percentage (0..100) of [ghosts] currently "below" Pacman in the
   /// screen/gravity downward direction `(-sin(angle), cos(angle))`.
   int _computeBelowPct(Vector2 pacPos, List<Ghost> ghosts, double angle) {
@@ -203,13 +330,25 @@ extension _MazeSolverGrid on MazeSolver {
 
   /// Multi-source BFS from all dangerous ghosts, returning corridor step
   /// distance from the nearest dangerous ghost for every cell.
-  List<List<int>> _computeGhostDistGrid(List<Ghost> dangerGhosts) {
+  ///
+  /// On homing-ghost levels, a freshly spawned flying ghost (`landInSec > 0.45`)
+  /// targeting a cell right beneath Pacman (`<= 3.0` blocks away) is NOT seeded
+  /// into `ghostDist` yet so BFS stays unblinded to route Pacman forward away
+  /// from it (while MPC uses its exact `landInSec` and `_recentTrail` blocks
+  /// immediate backtracking). Once Pacman moves > 3 blocks away OR the ghost
+  /// is within 0.45s of landing, its target cell is seeded at `gDist = 0`.
+  List<List<int>> _computeGhostDistGrid(
+    List<Ghost> dangerGhosts, {
+    Vector2? pacPos,
+  }) {
     const int inf = 999;
     final List<List<int>> gDist = List<List<int>>.generate(
       _rows,
       (_) => List<int>.filled(_cols, inf),
     );
-    if (dangerGhosts.isEmpty) {
+    final List<({Vector2 pos, double landInSec})> spawningEtas =
+        _spawningGhostsWithEta();
+    if (dangerGhosts.isEmpty && spawningEtas.isEmpty) {
       return gDist;
     }
 
@@ -223,10 +362,18 @@ extension _MazeSolverGrid on MazeSolver {
       }
     }
 
-    // Treat the landing position of every currently flying/spawning ghost as
-    // an active ghost immediately so Pacman steers clear before it lands.
-    for (final Vector2 targetPos in _spawningGhostTargets()) {
-      final (int gi, int gj) = _worldToCell(targetPos);
+    // Treat the landing position of currently flying/spawning ghosts as active
+    // hazards, except brand-new homing spawns right under Pacman's feet while
+    // Pacman is still rolling out of them.
+    final double bw = maze.dimensions.blockWidth;
+    for (final ({Vector2 pos, double landInSec}) spn in spawningEtas) {
+      if (game.level.homingGhosts &&
+          pacPos != null &&
+          spn.landInSec > 0.45 &&
+          _wrappedDistBlocks(pacPos, spn.pos, bw) <= 3.0) {
+        continue;
+      }
+      final (int gi, int gj) = _worldToCell(spn.pos);
       final (int pi, int pj) = _nearestPassable(gi, gj);
       if (gDist[pi][pj] != 0) {
         gDist[pi][pj] = 0;

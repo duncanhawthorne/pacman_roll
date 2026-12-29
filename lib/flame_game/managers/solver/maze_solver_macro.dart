@@ -96,9 +96,9 @@ extension _MazeSolverMacro on MazeSolver {
 
     _advanceOpeningRoute(pacCell, pelletByCell, midC, isNearCage);
     final int deaths = game.session.numberOfDeathsNotifier.value;
+    final List<(int, int)> openRoute = _activeOpeningRoute;
     final bool inOpening =
-        deaths == 0 &&
-        _openingWaypointIdx < _MazeSolverOpening._openingRoute.length;
+        deaths == 0 && _openingWaypointIdx < openRoute.length;
     final String macroPhase = inOpening ? 'open' : (topRem > 0 ? 'top' : 'bot');
     _lastMacroPhase = macroPhase;
 
@@ -116,7 +116,7 @@ extension _MazeSolverMacro on MazeSolver {
       if (openRes != null) return openRes;
     }
 
-    if (macroPhase == 'top' && topNonCageRem == 0) {
+    if (!game.level.homingGhosts && macroPhase == 'top' && topNonCageRem == 0) {
       final ({
         (int, int) target,
         (int, int) waypoint,
@@ -174,13 +174,12 @@ extension _MazeSolverMacro on MazeSolver {
           aboveCageNow &&
           isNearCage(cell) &&
           cageCellSafeNow(cell)) {
-        return 34.0;
+        return 44.0;
       }
       if (macroPhase == 'open') {
-        final (int, int) curWp =
-            _MazeSolverOpening._openingRoute[_openingWaypointIdx];
+        final (int, int) curWp = openRoute[_openingWaypointIdx];
         final (int, int) prevWp = _openingWaypointIdx > 0
-            ? _MazeSolverOpening._openingRoute[_openingWaypointIdx - 1]
+            ? openRoute[_openingWaypointIdx - 1]
             : pacCell;
         // Distance from cell to the active opening segment [prevWp -> curWp].
         final int minR = min(prevWp.$1, curWp.$1) - 1;
@@ -199,9 +198,8 @@ extension _MazeSolverMacro on MazeSolver {
         }
         // Also reward the next segment strongly so block chains flow smoothly
         // around corners into the next leg of the opening route.
-        if (_openingWaypointIdx + 1 < _MazeSolverOpening._openingRoute.length) {
-          final (int, int) nextWp =
-              _MazeSolverOpening._openingRoute[_openingWaypointIdx + 1];
+        if (_openingWaypointIdx + 1 < openRoute.length) {
+          final (int, int) nextWp = openRoute[_openingWaypointIdx + 1];
           final int nMinR = min(curWp.$1, nextWp.$1) - 1;
           final int nMaxR = max(curWp.$1, nextWp.$1) + 1;
           final int nMinC = min(curWp.$2, nextWp.$2) - 1;
@@ -220,18 +218,22 @@ extension _MazeSolverMacro on MazeSolver {
       }
       if (macroPhase == 'top') {
         if (isNearCage(cell)) {
-          return cageCellSafeNow(cell) ? 24.0 : -24.0;
+          return (game.level.homingGhosts || cageCellSafeNow(cell))
+              ? 28.0
+              : -24.0;
         }
-        return cell.$1 <= topHalfMaxRow ? 26.0 : -16.0;
+        return cell.$1 <= topHalfMaxRow ? 32.0 : -45.0;
       }
       if (macroPhase == 'bot') {
         if (isNearCage(cell)) {
-          return cageCellSafeNow(cell) ? 8.0 : -24.0;
+          return (game.level.homingGhosts || cageCellSafeNow(cell))
+              ? 8.0
+              : -24.0;
         }
-        if (game.level.multipleSpawningGhosts && !game.level.homingGhosts) {
+        if (game.level.multipleSpawningGhosts) {
           // Bottom-up sweep: clear row 29 and bottom corners first while
           // ghost count is low, then work upward while trapping ghosts in the
-          // empty top half.
+          // empty top half (works on both fixed-spawner L3-L6 and homing L7-L10).
           if (cell.$1 >= _rows - 4) {
             return ghostCount <= 14 ? 32.0 : 22.0;
           }
@@ -369,14 +371,15 @@ extension _MazeSolverMacro on MazeSolver {
           if (tag == 'free' && qRem <= 12) tag = 'quad';
         }
 
-        // Forward-flow bias: prefer pellets aligned with current velocity.
+        // Forward-flow bias: prefer pellets aligned with current velocity
+        // (stronger on homing levels to prevent hairpin reversals into wakes).
         if (speed > 2.0) {
           final double dx = p.position.x - pac.position.x;
           final double dy = p.position.y - pac.position.y;
           final double len = sqrt(dx * dx + dy * dy);
           if (len > 1e-4) {
             final double dot = (dx / len) * vxNorm + (dy / len) * vyNorm;
-            cost -= dot * 2.2;
+            cost -= dot * (game.level.homingGhosts ? 4.5 : 2.2);
           }
         }
 
@@ -411,7 +414,7 @@ extension _MazeSolverMacro on MazeSolver {
           if (tag == 'free') tag = 'loop';
         }
         if (trailSet.isNotEmpty && trailSet.contains(c)) {
-          cost += 6.0;
+          cost += game.level.homingGhosts ? 14.0 : 6.0;
         }
 
         // Opportunistically grab super pellets when ghosts are nearby or dense.
@@ -443,7 +446,7 @@ extension _MazeSolverMacro on MazeSolver {
         // Target hysteresis: stick with the current macro target if still
         // reachable so we don't ping-pong between two distant pellets.
         if (_lastTargetCell != null && c == _lastTargetCell) {
-          cost -= lockedSet.isEmpty ? 6.0 : 3.5;
+          cost -= lockedSet.isEmpty ? 8.0 : 6.0;
         }
 
         if (cost < bestCost) {

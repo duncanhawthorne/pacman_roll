@@ -39,6 +39,45 @@ extension _MazeSolverOpening on MazeSolver {
     (9, 19), // 61: sweep back right out of right cage pocket
   ];
 
+  /// Zero-backtrack opening route for homing-ghost levels (L7-L10): identical
+  /// top-half sweep up to `(6, 10)`, then drops one-way through the open
+  /// row-11 cage bridge `(8, 10)->(8, 13)->(11, 13)->(11, 16)->(8, 16)->(8, 19)
+  /// ->(5, 19)` so both cage pockets are cleared in a single forward loop
+  /// without ever reversing into a trailing homing ghost.
+  static const List<(int, int)> _homingOpeningRoute = <(int, int)>[
+    (23, 22),
+    (1, 22),
+    (1, 16),
+    (5, 16),
+    (6, 27),
+    (9, 27),
+    (9, 23),
+    (1, 23),
+    (1, 27),
+    (5, 27),
+    (5, 2),
+    (9, 2),
+    (9, 7),
+    (1, 7),
+    (1, 13),
+    (6, 13),
+    (5, 2),
+    (1, 2),
+    (1, 13),
+    (6, 13),
+    (6, 10),
+    (8, 10),
+    (8, 13),
+    (11, 13),
+    (11, 16),
+    (8, 16),
+    (8, 19),
+    (5, 19),
+  ];
+
+  List<(int, int)> get _activeOpeningRoute =>
+      game.level.homingGhosts ? _homingOpeningRoute : _openingRoute;
+
   /// Advances `_openingWaypointIdx` past reached waypoints, already-cleared
   /// cage pockets, and already-cleared corridor segments.
   void _advanceOpeningRoute(
@@ -48,7 +87,8 @@ extension _MazeSolverOpening on MazeSolver {
     bool Function((int, int)) isNearCage,
   ) {
     final int deaths = game.session.numberOfDeathsNotifier.value;
-    if (deaths != 0 || _openingWaypointIdx >= _openingRoute.length) return;
+    final List<(int, int)> route = _activeOpeningRoute;
+    if (deaths != 0 || _openingWaypointIdx >= route.length) return;
 
     final bool hasLeftCagePellet = pelletByCell.keys.any(
       ((int, int) c) => isNearCage(c) && c.$2 < midC,
@@ -69,24 +109,65 @@ extension _MazeSolverOpening on MazeSolver {
       return false;
     }
 
-    while (_openingWaypointIdx < _openingRoute.length) {
-      final (int, int) wp = _openingRoute[_openingWaypointIdx];
+    while (_openingWaypointIdx < route.length) {
+      final (int, int) wp = route[_openingWaypointIdx];
       final (int, int) prevWp = _openingWaypointIdx > 0
-          ? _openingRoute[_openingWaypointIdx - 1]
+          ? route[_openingWaypointIdx - 1]
           : pacCell;
       final int distToWp =
           (pacCell.$1 - wp.$1).abs() + (pacCell.$2 - wp.$2).abs();
+      final bool isBridgeWp =
+          game.level.homingGhosts &&
+          wp.$1 == 11 &&
+          (wp.$2 == 13 || wp.$2 == 16);
       final bool emptyCageWp =
-          isNearCage(wp) &&
+          (isNearCage(wp) || isBridgeWp) &&
           !isNearCage(pacCell) &&
-          ((wp.$2 < midC && !hasLeftCagePellet) ||
+          ((wp.$2 < midC && !hasLeftCagePellet && !hasRightCagePellet) ||
+              (!isBridgeWp && wp.$2 < midC && !hasLeftCagePellet) ||
               (wp.$2 >= midC && !hasRightCagePellet));
       final bool emptySegment =
-          !isNearCage(pacCell) && !segmentHasPellets(prevWp, wp);
+          !isNearCage(pacCell) && !isBridgeWp && !segmentHasPellets(prevWp, wp);
       if (distToWp <= 1 || emptyCageWp || emptySegment) {
         _openingWaypointIdx++;
       } else {
         break;
+      }
+    }
+
+    // On homing levels, if an early evasion pushes Pacman far off the active
+    // opening segment `[prevWp -> curWp]` (e.g. through the portal), snap
+    // forward to the nearest remaining uncollected waypoint or cleanly exit
+    // `'open'` into `'top'`. Measuring distance to the segment (not just
+    // `curWp`) preserves long full-width sweeps like `(5, 27) -> (5, 2)`.
+    if (game.level.homingGhosts &&
+        _elapsedSec > 3.5 &&
+        _openingWaypointIdx < route.length) {
+      final (int, int) curWp = route[_openingWaypointIdx];
+      final (int, int) prevWp = _openingWaypointIdx > 0
+          ? route[_openingWaypointIdx - 1]
+          : pacCell;
+      final int minR = min(prevWp.$1, curWp.$1);
+      final int maxR = max(prevWp.$1, curWp.$1);
+      final int minC = min(prevWp.$2, curWp.$2);
+      final int maxC = max(prevWp.$2, curWp.$2);
+      final int distToSeg =
+          max<int>(0, minR - pacCell.$1) +
+          max<int>(0, pacCell.$1 - maxR) +
+          max<int>(0, minC - pacCell.$2) +
+          max<int>(0, pacCell.$2 - maxC);
+      if (distToSeg > 12) {
+        int? bestIdx;
+        int bestDist = 1 << 20;
+        for (int i = _openingWaypointIdx + 1; i < route.length; i++) {
+          final (int, int) wp = route[i];
+          final int d = (pacCell.$1 - wp.$1).abs() + (pacCell.$2 - wp.$2).abs();
+          if (d <= 14 && d < bestDist && segmentHasPellets(route[i - 1], wp)) {
+            bestDist = d;
+            bestIdx = i;
+          }
+        }
+        _openingWaypointIdx = bestIdx ?? route.length;
       }
     }
   }
@@ -109,17 +190,19 @@ extension _MazeSolverOpening on MazeSolver {
     ({List<List<int>> dist, List<List<(int, int)?>> parent}) bfs,
     List<List<int>> ghostDist,
   ) {
-    final (int, int) rawOpenWp = _openingRoute[_openingWaypointIdx];
+    final List<(int, int)> route = _activeOpeningRoute;
+    final (int, int) rawOpenWp = route[_openingWaypointIdx];
     final (int, int) openTarget = _nearestPassable(rawOpenWp.$1, rawOpenWp.$2);
+    final int minWpGhostDist = game.level.homingGhosts ? 3 : 5;
     if (bfs.dist[openTarget.$1][openTarget.$2] <= 0 ||
-        ghostDist[openTarget.$1][openTarget.$2] < 5) {
+        ghostDist[openTarget.$1][openTarget.$2] < minWpGhostDist) {
       return null;
     }
     _lastStrategyTag = 'open';
     _lockedBlockCells
       ..clear()
       ..addAll(
-        _openingRoute
+        route
             .skip(_openingWaypointIdx)
             .map(((int, int) wp) => _nearestPassable(wp.$1, wp.$2)),
       );
@@ -139,9 +222,8 @@ extension _MazeSolverOpening on MazeSolver {
     bool wallStopTurn = turn.wallStopTurn;
     // Preview the turn into the next opening waypoint when approaching the end
     // of a straight opening leg so Pacman brakes in time for mid-corridor gaps.
-    if (nextLegAngle == null &&
-        _openingWaypointIdx + 1 < _openingRoute.length) {
-      final (int, int) nextRaw = _openingRoute[_openingWaypointIdx + 1];
+    if (nextLegAngle == null && _openingWaypointIdx + 1 < route.length) {
+      final (int, int) nextRaw = route[_openingWaypointIdx + 1];
       final (int, int) nextTarget = _nearestPassable(nextRaw.$1, nextRaw.$2);
       final int dR = nextTarget.$1 - openTarget.$1;
       final int dC = nextTarget.$2 - openTarget.$2;

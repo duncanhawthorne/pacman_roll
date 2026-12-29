@@ -129,6 +129,13 @@ class Ghost extends GameCharacter {
   /// or `null` once it has landed.
   Vector2? spawnTargetPosition;
 
+  double _spawnRemainingSec = 0.0;
+
+  /// Remaining flight time in seconds before this spawning ghost lands and
+  /// becomes active, or `0.0` if already landed.
+  double get spawnRemainingSec =>
+      current == CharacterState.spawning ? _spawnRemainingSec : 0.0;
+
   /// Initiates an additional ghost's spawning sequence, moving it from the lair/cage to its starting position.
   void _setSpawning() {
     if (game.session.isWonOrLost) {
@@ -140,11 +147,13 @@ class Ghost extends GameCharacter {
         ? world.pacmans.ghostHomingTarget
         : maze.dimensions.ghostStart;
     spawnTargetPosition = dest.clone();
+    _spawnRemainingSec = kResetPositionTimeMillis / 1000;
     add(
       MoveToPositionEffect(
         dest,
         onComplete: () {
           spawnTargetPosition = null;
+          _spawnRemainingSec = 0.0;
           setPositionStillActiveCurrentPosition();
           current = world.ghosts.current;
         },
@@ -155,6 +164,7 @@ class Ghost extends GameCharacter {
   /// Slides the ghost back to its starting position after Pacman dies.
   void resetSlideAfterPacmanDeath() {
     spawnTargetPosition = null;
+    _spawnRemainingSec = 0.0;
     current = CharacterState.normal;
     removeEffects(this);
     setPhysicsState(PhysicsState.none);
@@ -173,10 +183,20 @@ class Ghost extends GameCharacter {
 
   /// Instantly teleports the ghost back to its starting position and resets its state.
   void resetInstantAfterPacmanDeath() {
+    spawnTargetPosition = null;
+    _spawnRemainingSec = 0.0;
     removeEffects(this);
     current = CharacterState.normal;
     setPositionStillActive(maze.dimensions.ghostStartForId(ghostID));
     angle = 0;
+  }
+
+  @override
+  void update(double dt) {
+    if (current == CharacterState.spawning && _spawnRemainingSec > 0.0) {
+      _spawnRemainingSec = (_spawnRemainingSec - dt).clamp(0.0, 2.0);
+    }
+    super.update(dt);
   }
 
   @override

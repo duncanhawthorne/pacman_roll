@@ -38,6 +38,21 @@ extension _MazeSolverPathing on MazeSolver {
           )
         : null;
 
+    // On homing levels, never step back INTO any cell where a flying ghost is
+    // currently about to land (even if `ghostDist` withheld it to avoid
+    // blinding forward routing from `start`).
+    final Set<(int, int)> flyingLandingCells = <(int, int)>{};
+    if (game.level.homingGhosts && minSafeGhostDist >= 0) {
+      for (final ({Vector2 pos, double landInSec}) spn
+          in _spawningGhostsWithEta()) {
+        final (int sr, int sc) = _worldToCell(spn.pos);
+        final (int, int) cell = _nearestPassable(sr, sc);
+        if (cell != start) {
+          flyingLandingCells.add(cell);
+        }
+      }
+    }
+
     // Never route through an already-cleared cage pocket (rows spR-5..spR-1,
     // cols spC-5..spC-2 on the left or spC+1..spC+4 on the right) as a
     // shortcut to the bottom half. Allow exiting if Pacman is already inside.
@@ -110,6 +125,7 @@ extension _MazeSolverPathing on MazeSolver {
         }
         if (blockEmptyLeftCage && inLeftCagePocket(ni, nj)) continue;
         if (blockEmptyRightCage && inRightCagePocket(ni, nj)) continue;
+        if (flyingLandingCells.contains((ni, nj))) continue;
         if (ghostDist[ni][nj] <= minSafeGhostDist) continue;
 
         double stepCost = 1.0;
