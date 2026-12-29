@@ -230,6 +230,23 @@ extension _MazeSolverLogging on MazeSolver {
         : _mode.name;
     final double hngSec = _elapsedSec - _lastPelletEatSec;
     final String deathPart = deathAnalysis.isEmpty ? '' : ' $deathAnalysis';
+    final String gaPart = _lastGhostAhead < 90.0
+        ? ',ga=${_lastGhostAhead.toStringAsFixed(1)}'
+        : '';
+    final String seekInfo =
+        'seek=$seekDeg($_lastSeekReason,lim=${_lastCruiseLimit.toStringAsFixed(1)}$gaPart)';
+    final String sepExtra = _mode == _SolverMode.reposition
+        ? '(s=${_lastSeekMinSep.toStringAsFixed(1)},gSt=$_lastGhostSteps'
+              '${_evadeCommitRemaining > 0 ? ',cmt=${_evadeCommitRemaining.toStringAsFixed(2)}s' : ''})'
+        : '(gSt=$_lastGhostSteps)';
+    final int scaredCount = world.ghosts.ghostList
+        .where(
+          (Ghost g) =>
+              g.current == CharacterState.scared ||
+              g.current == CharacterState.scaredIsh,
+        )
+        .length;
+    final String scaredPart = scaredCount > 0 ? ' sc=$scaredCount' : '';
     debugPrint(
       '[SLV $tag L${game.level.number} t=${t.toStringAsFixed(1)}s] '
       'rem=$rem/$_initialPellets d=$d '
@@ -237,12 +254,13 @@ extension _MazeSolverLogging on MazeSolver {
       'q=Q$_lastPacQuad($_lastPacQuadRem) trn=$trnStr '
       'blk(w=${_primaryBlockWeight.round()})=$blkStr '
       'blk2(w=${_secondaryBlockWeight.round()})=$blk2Str '
-      'spd=${_lastSpeedBlocksPerSec.toStringAsFixed(1)} '
-      'sep=${_lastPredMinSep.toStringAsFixed(1)} '
+      'spd=${_lastSpeedBlocksPerSec.toStringAsFixed(1)}'
+      '(${_pacVelBlocks.x.toStringAsFixed(1)},${_pacVelBlocks.y.toStringAsFixed(1)}) '
+      'sep=${_lastPredMinSep.toStringAsFixed(1)}$sepExtra '
       'spr=${_lastGhostSpread.toStringAsFixed(1)} '
       'below=$_lastBelowPct% bNext=$_lastNextBelowPct% '
       'hng=${hngSec.toStringAsFixed(1)}s ex=$_lastEscapeExits blkSt=$_lastStage1Blocked '
-      'a=$curDeg->$desDeg(seek=$seekDeg)$mpc2Str m=$modeStr($_lastMicroReason) '
+      'a=$curDeg->$desDeg($seekInfo)$mpc2Str m=$modeStr($_lastMicroReason)$scaredPart '
       'threats=$threatsStr$deathPart '
       'spn=$spnStr gn=$ghostCount gs=$ghostsStr',
     );

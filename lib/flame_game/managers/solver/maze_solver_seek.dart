@@ -84,10 +84,44 @@ extension _MazeSolverSeek on MazeSolver {
     if (activeGhostCount >= 10) {
       cruiseLimit = min(cruiseLimit, stepsToTurn <= 3 ? 6.5 : 7.8);
     }
+    if (nextLegAngle != null && !wallStopTurn && stepsToTurn <= 8) {
+      cruiseLimit = min(cruiseLimit, (stepsToTurn * 1.15).clamp(4.0, 9.0));
+    }
     if (minGhostAhead < aheadRange) {
       cruiseLimit = min(
         cruiseLimit,
         ((minGhostAhead - 2.0) * 0.65).clamp(2.5, 6.5),
+      );
+    }
+    _lastCruiseLimit = cruiseLimit;
+    _lastGhostAhead = minGhostAhead;
+    String seekReason = 'direct';
+
+    // Helper: brake along `-u` while only leaning sideways into a solid wall
+    // that continues 2 cells ahead so we never steer into an open shaft.
+    (double, double) safeCruiseBrake(double excess) {
+      final (int pr, int pc) = _worldToCell(pacPos);
+      final double nx = -uy;
+      final double ny = ux;
+      final int uR = uy.round();
+      final int uC = ux.round();
+      bool solidWallAhead(int side) {
+        for (int s = 0; s <= 2; s++) {
+          final int r = pr + uR * s + ny.round() * side;
+          final int c = (pc + uC * s + nx.round() * side + _cols) % _cols;
+          if (r >= 0 && r < _rows && _passable[r][c]) {
+            return false;
+          }
+        }
+        return true;
+      }
+
+      final double sideSign = solidWallAhead(1)
+          ? 1.0
+          : (solidWallAhead(-1) ? -1.0 : 0.0);
+      return (
+        ux * (1.0 - excess * 2.0) + nx * sideSign * excess * 0.6,
+        uy * (1.0 - excess * 2.0) + ny * sideSign * excess * 0.6,
       );
     }
 
@@ -100,10 +134,13 @@ extension _MazeSolverSeek on MazeSolver {
         final double nextBias = stepsToTurn <= 1 ? 0.72 : 0.45;
         steerX = ux * (1.0 - nextBias) + nlx * nextBias;
         steerY = uy * (1.0 - nextBias) + nly * nextBias;
+        seekReason = 'wallStop';
       } else if (vDotU > cruiseLimit) {
         final double excess = ((vDotU - cruiseLimit) * 0.3).clamp(0.0, 1.0);
-        steerX = ux * (1.0 - excess * 2.0) - uy * excess;
-        steerY = uy * (1.0 - excess * 2.0) + ux * excess;
+        final (double bx, double by) = safeCruiseBrake(excess);
+        steerX = bx;
+        steerY = by;
+        seekReason = 'cruiseBrake';
       }
     } else {
       // Mid-corridor gap (`wallStopTurn == false`): account for both stopping
@@ -125,6 +162,7 @@ extension _MazeSolverSeek on MazeSolver {
         final double counter = ((vDotU - speedThresh) * 0.28).clamp(0.0, 1.3);
         steerX = nlx - ux * counter;
         steerY = nly - uy * counter;
+        seekReason = 'approachTurn';
       } else if (nextLegAngle != null && stepsToTurn <= 3) {
         // Pre-rotate partially into the upcoming mid-corridor gap so gravity
         // is already leaning into the side opening when Pacman arrives.
@@ -132,13 +170,15 @@ extension _MazeSolverSeek on MazeSolver {
         final double nly = cos(nextLegAngle);
         steerX = ux * 0.6 + nlx * 0.4;
         steerY = uy * 0.6 + nly * 0.4;
+        seekReason = 'preTurn';
       } else if (vDotU > cruiseLimit) {
-        // Cruise speed governor: in a 1D corridor, scaling along `u` doesn't
-        // brake because atan2 normalizes the vector. Blend perpendicular +
-        // counter-thrust to cap straightaway speed on crowded boards.
+        // Cruise speed governor: brake opposite `u` and only lean sideways into
+        // a solid wall so we never get sucked into open perpendicular shafts.
         final double excess = ((vDotU - cruiseLimit) * 0.3).clamp(0.0, 1.0);
-        steerX = ux * (1.0 - excess * 2.0) - uy * excess;
-        steerY = uy * (1.0 - excess * 2.0) + ux * excess;
+        final (double bx, double by) = safeCruiseBrake(excess);
+        steerX = bx;
+        steerY = by;
+        seekReason = 'cruiseBrake';
       }
     }
 
@@ -180,21 +220,20 @@ extension _MazeSolverSeek on MazeSolver {
         if (supportedByWall) {
           steerX += herdX * 0.48;
           steerY += herdY * 0.48;
+          seekReason = '$seekReason+herd';
         } else if (vDotU >= 5.0) {
           steerX += herdX * 0.38;
           steerY += herdY * 0.38;
+          seekReason = '$seekReason+herd';
         }
       }
     }
 
-    // Cage-pocket rapid exit maneuver: only while in the horizontal inner
-    // pocket (cols 11..13 on left, cols 16..18 on right) directly above the
-    // fixed ghost spawner:
-    // - Near the inner drop-holes (cols 12..13 on left, 16..17 on right),
-    //   press outward-and-slightly-UP (~+/-104 deg) against the row-7 ceiling
-    //   so Pacman NEVER drops down the hole into the ghost spawner at row 11.
-    // - Once clear of the inner hole (col 11 on left, col 18 on right), tilt
-    //   outward-and-slightly-DOWN (~+/-68 deg) to reach the outer shaft.
+    // Cage-pocket rapid maneuver: while in the horizontal inner pocket
+    // (cols 11..13 on left, cols 16..18 on right) directly above the fixed
+    // ghost spawner, keep gravity biased slightly DOWN (~+/-68 deg) both
+    // entering and exiting so ghosts stay pulled down below the cage while
+    // Pacman rolls rapidly across the pocket.
     // Once at the outer vertical shaft (col 10 or col 19), stop overriding so
     // normal MPC handles climbing up to row 5 safely around ghosts.
     if (game.level.multipleSpawningGhosts && !game.level.homingGhosts) {
@@ -203,17 +242,23 @@ extension _MazeSolverSeek on MazeSolver {
       if (pr >= spR - 3 && pr <= spR - 1) {
         final bool inLeftInner = pc >= spC - 4 && pc <= spC - 2;
         final bool inRightInner = pc >= spC + 1 && pc <= spC + 3;
-        final bool overInnerHole = (pc - spC).abs() <= 3;
-        if (inLeftInner && steerX < -0.2) {
-          steerX = overInnerHole ? -0.97 : -0.93;
-          steerY = overInnerHole ? -0.24 : 0.37;
-        } else if (inRightInner && steerX > 0.2) {
-          steerX = overInnerHole ? 0.97 : 0.93;
-          steerY = overInnerHole ? -0.24 : 0.37;
+        final bool nearLeftHole = pc >= spC - 3 && pc <= spC - 2;
+        final bool nearRightHole = pc >= spC + 1 && pc <= spC + 2;
+        if (inLeftInner && steerX.abs() > 0.2) {
+          final bool reverseOverHole = nearLeftHole && steerX < 0;
+          steerX = steerX < 0 ? (reverseOverHole ? -0.99 : -0.93) : 0.93;
+          steerY = reverseOverHole ? -0.14 : 0.37;
+          seekReason = 'cagePocket';
+        } else if (inRightInner && steerX.abs() > 0.2) {
+          final bool reverseOverHole = nearRightHole && steerX > 0;
+          steerX = steerX > 0 ? (reverseOverHole ? 0.99 : 0.93) : -0.93;
+          steerY = reverseOverHole ? -0.14 : 0.37;
+          seekReason = 'cagePocket';
         }
       }
     }
 
+    _lastSeekReason = seekReason;
     return atan2(-steerX, steerY);
   }
 }

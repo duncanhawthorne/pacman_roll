@@ -130,6 +130,11 @@ class MazeSolver extends BaseComponent
   int _lastPelletCountForHunger = -1;
   double? _lastMpcStage2Angle;
   double _lastGhostSpread = 0;
+  String _lastSeekReason = 'direct';
+  double _lastCruiseLimit = 9.0;
+  double _lastGhostAhead = 99.0;
+  int _lastGhostSteps = 99;
+  double _lastSeekMinSep = 99.9;
 
   // --- Velocity & trail tracking ---
   final Vector2 _lastTickPos = Vector2.zero();
@@ -201,6 +206,11 @@ class MazeSolver extends BaseComponent
     _lastPelletCountForHunger = -1;
     _lastMpcStage2Angle = null;
     _lastGhostSpread = 0;
+    _lastSeekReason = 'direct';
+    _lastCruiseLimit = 9.0;
+    _lastGhostAhead = 99.0;
+    _lastGhostSteps = 99;
+    _lastSeekMinSep = 99.9;
     _lastTickPos.setZero();
     _pacVelBlocks.setZero();
     _lastSpeedBlocksPerSec = 0;

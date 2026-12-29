@@ -62,12 +62,11 @@ extension _MazeSolverMicro on MazeSolver {
         ? _worldToGridFloat(maze.dimensions.ghostStart)
         : null;
 
-    // Direct cage-pocket rapid exit: only while still inside the horizontal
-    // inner pocket (rows 8..9, cols 11..13 on left or 16..18 on right) and
-    // `seekAngle` is pointing outward with no landed ghost blocking (`gSteps >= 4`).
-    // Once Pacman reaches the outer vertical shaft (col 10 or col 19), hand
-    // control back to normal MPC so climbing up to row 5 happens only when safe.
-    if (spawnPointHazard != null && gSteps >= 4) {
+    // Direct cage-pocket rapid exit: while inside the horizontal inner pocket
+    // (rows 8..9, cols 11..13 on left or 16..18 on right) and `seekAngle` is
+    // pointing outward with no landed ghost blocking (`gSteps >= 3`), strongly
+    // commit to `cageExit` so MPC never overrides it down the drop-hole.
+    if (spawnPointHazard != null && gSteps >= 3) {
       final (double pr0, double pc0) = _worldToGridFloat(pac.position);
       final bool inHorizontalInnerPocket =
           pr0 >= spawnPointHazard.$1 - 3.5 &&
@@ -617,6 +616,8 @@ extension _MazeSolverMicro on MazeSolver {
 
       // --- Two-Mode Transition Logic (SWEEP vs REPOSITION) ---
       if (candIdx == 0) {
+        _lastGhostSteps = gSteps;
+        _lastSeekMinSep = r.minSep;
         _lastNextBelowPct = (r.nextSeekBelowRatio * 100).round();
         final int remCount = world.pellets.children.length;
         final bool finalFinish = remCount <= 3;

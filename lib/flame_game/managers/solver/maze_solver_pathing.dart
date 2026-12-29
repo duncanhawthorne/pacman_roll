@@ -168,7 +168,27 @@ extension _MazeSolverPathing on MazeSolver {
       return target;
     }
     final int idx = max(0, path.length - steps);
-    return path[idx];
+    final (int, int) chosen = path[idx];
+    // Avoid cutting diagonally across a corner wall when 1 cell off a
+    // perpendicular opening: if the immediate step from `start` is axis-aligned
+    // and the perpendicular cell toward `chosen` is a wall, aim at the corner
+    // cell first so Pacman slides cleanly into the opening instead of scraping.
+    if (chosen.$1 != start.$1 && chosen.$2 != start.$2) {
+      final (int, int) first = path.last;
+      if (first.$1 == start.$1 && first.$2 != start.$2) {
+        final int perpR = start.$1 + (chosen.$1 - start.$1).sign;
+        if (perpR < 0 || perpR >= _rows || !_passable[perpR][start.$2]) {
+          return first;
+        }
+      } else if (first.$2 == start.$2 && first.$1 != start.$1) {
+        final int perpC =
+            (start.$2 + (chosen.$2 - start.$2).sign + _cols) % _cols;
+        if (!_passable[start.$1][perpC]) {
+          return first;
+        }
+      }
+    }
+    return chosen;
   }
 
   /// Analyzes the upcoming BFS path from [start] to [target] and returns:

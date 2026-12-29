@@ -134,14 +134,38 @@ extension _MazeSolverOpening on MazeSolver {
       bool wallStopTurn,
     })
     turn = _turnProfile(pacCell, openTarget, bfs.parent);
+    int stepsToTurn = turn.stepsToTurn;
+    double? nextLegAngle = turn.nextLegAngle;
+    bool wallStopTurn = turn.wallStopTurn;
+    // Preview the turn into the next opening waypoint when approaching the end
+    // of a straight opening leg so Pacman brakes in time for mid-corridor gaps.
+    if (nextLegAngle == null &&
+        _openingWaypointIdx + 1 < _openingRoute.length) {
+      final (int, int) nextRaw = _openingRoute[_openingWaypointIdx + 1];
+      final (int, int) nextTarget = _nearestPassable(nextRaw.$1, nextRaw.$2);
+      final int dR = nextTarget.$1 - openTarget.$1;
+      final int dC = nextTarget.$2 - openTarget.$2;
+      final int aR = (openTarget.$1 - pacCell.$1).sign;
+      final int aC = (openTarget.$2 - pacCell.$2).sign;
+      final int nextDr = dR.abs() >= dC.abs() ? dR.sign : 0;
+      final int nextDc = dC.abs() > dR.abs() ? dC.sign : 0;
+      if ((nextDr != 0 || nextDc != 0) && (nextDr != aR || nextDc != aC)) {
+        stepsToTurn = bfs.dist[openTarget.$1][openTarget.$2];
+        nextLegAngle = atan2(-nextDc.toDouble(), nextDr.toDouble());
+        final int beyondR = openTarget.$1 + aR;
+        final int beyondC = (openTarget.$2 + aC + _cols) % _cols;
+        wallStopTurn =
+            beyondR < 0 || beyondR >= _rows || !_passable[beyondR][beyondC];
+      }
+    }
     return (
       target: openTarget,
       waypoint: wp,
       isSuper: false,
-      stepsToTurn: turn.stepsToTurn,
+      stepsToTurn: stepsToTurn,
       doubleTurnAhead: turn.doubleTurnAhead,
-      nextLegAngle: turn.nextLegAngle,
-      wallStopTurn: turn.wallStopTurn,
+      nextLegAngle: nextLegAngle,
+      wallStopTurn: wallStopTurn,
     );
   }
 
