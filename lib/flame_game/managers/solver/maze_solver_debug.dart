@@ -234,8 +234,8 @@ extension _MazeSolverDebug on MazeSolver {
     // upcoming danger zones are visible before ghosts arrive.
     final List<Ghost> activeGhosts = _dangerousGhosts();
     if (activeGhosts.isNotEmpty) {
-      final double stepGx = -sin(_currentAngle) * MazeSolver._simGravityBlocks;
-      final double stepGy = cos(_currentAngle) * MazeSolver._simGravityBlocks;
+      final double stepGx = -sin(_currentAngle) * _simGravityBlocks;
+      final double stepGy = cos(_currentAngle) * _simGravityBlocks;
       final (double pacR0, double pacC0) = _worldToGridFloat(pacPos);
       final Paint projLinePaint = Paint()
         ..color = const Color(0x77FF5252)

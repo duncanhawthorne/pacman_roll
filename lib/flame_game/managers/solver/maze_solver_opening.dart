@@ -83,7 +83,7 @@ extension _MazeSolverOpening on MazeSolver {
               (wp.$2 >= midC && !hasRightCagePellet));
       final bool emptySegment =
           !isNearCage(pacCell) && !segmentHasPellets(prevWp, wp);
-      if (distToWp <= 2 || emptyCageWp || emptySegment) {
+      if (distToWp <= 1 || emptyCageWp || emptySegment) {
         _openingWaypointIdx++;
       } else {
         break;

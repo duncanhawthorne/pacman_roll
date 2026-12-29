@@ -191,21 +191,13 @@ extension _MazeSolverGrid on MazeSolver {
   }
 
   void _updateGhostVelocities(List<Ghost> ghosts, double dt) {
-    if (dt <= 0) return;
     final double bw = maze.dimensions.blockWidth;
     final Set<Ghost> activeSet = ghosts.toSet();
-    _ghostLastPos.removeWhere((Ghost g, _) => !activeSet.contains(g));
     _ghostVelBlocks.removeWhere((Ghost g, _) => !activeSet.contains(g));
-
     for (final Ghost g in ghosts) {
-      final Vector2? prev = _ghostLastPos[g];
-      if (prev != null) {
-        final double vx = _wrappedDxBlocks(prev.x, g.position.x, bw) / dt;
-        final double vy = (g.position.y - prev.y) / bw / dt;
-        final Vector2 vel = _ghostVelBlocks.putIfAbsent(g, Vector2.zero);
-        vel.setValues(vel.x * 0.6 + vx * 0.4, vel.y * 0.6 + vy * 0.4);
-      }
-      _ghostLastPos.putIfAbsent(g, Vector2.zero).setFrom(g.position);
+      _ghostVelBlocks
+          .putIfAbsent(g, Vector2.zero)
+          .setValues(g.velocity.x / bw, g.velocity.y / bw);
     }
   }
 

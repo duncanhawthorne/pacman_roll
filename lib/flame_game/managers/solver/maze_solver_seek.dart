@@ -193,6 +193,10 @@ extension _MazeSolverSeek on MazeSolver {
       final double ny = ux;
       double herdSign = 0.0;
       final List<Ghost> activeGhosts = _dangerousGhosts();
+      final bool botPhaseFixedSpawner =
+          _lastMacroPhase == 'bot' &&
+          game.level.multipleSpawningGhosts &&
+          !game.level.homingGhosts;
       if (activeGhosts.isNotEmpty) {
         double gxSum = 0;
         double gySum = 0;
@@ -200,9 +204,17 @@ extension _MazeSolverSeek on MazeSolver {
           gxSum += g.position.x - pacPos.x;
           gySum += g.position.y - pacPos.y;
         }
-        final double perpDot = gxSum * nx + gySum * ny;
-        if (perpDot.abs() > 1e-2) {
-          herdSign = perpDot.sign;
+        if (botPhaseFixedSpawner &&
+            ux.abs() > 0.8 &&
+            gySum <= bw * 2.0 * activeGhosts.length) {
+          // In 'bot' phase, keep gravity tilted slightly UP while sweeping
+          // horizontal corridors so ghosts stay trapped in the empty top half.
+          herdSign = (-1.0 * ny).sign;
+        } else {
+          final double perpDot = gxSum * nx + gySum * ny;
+          if (perpDot.abs() > 1e-2) {
+            herdSign = perpDot.sign;
+          }
         }
       } else if (ux.abs() > 0.8) {
         final double targetY = _lastMacroPhase == 'bot' ? -1.0 : 1.0;

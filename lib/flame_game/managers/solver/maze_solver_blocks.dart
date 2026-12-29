@@ -24,7 +24,7 @@ extension _MazeSolverBlocks on MazeSolver {
     required double vyNorm,
     required Set<(int, int)> trailSet,
     required String macroPhase,
-    required int midR,
+    required int topHalfMaxRow,
     required bool Function((int, int)) isNearCage,
     required bool Function((int, int)) cageCellSafeNow,
     required double Function((int, int)) phaseBonusForCell,
@@ -62,6 +62,9 @@ extension _MazeSolverBlocks on MazeSolver {
         ? 5
         : (pellets.length >= 50 ? 4 : min(3, pellets.length));
     final Set<(int, int)> prevPrimarySet = _lockedBlockCells.toSet();
+    final List<(double, double)> ghostGridPos = <(double, double)>[
+      for (final Ghost g in activeGhosts) _worldToGridFloat(g.position),
+    ];
     final List<(double, List<(int, int)>)> candidates =
         <(double, List<(int, int)>)>[];
 
@@ -70,9 +73,9 @@ extension _MazeSolverBlocks on MazeSolver {
       final int seedDist = bfs.dist[seed.$1][seed.$2];
       final bool inTargetHalf =
           (macroPhase == 'top' &&
-              seed.$1 < midR &&
+              seed.$1 <= topHalfMaxRow &&
               (!isNearCage(seed) || cageCellSafeNow(seed))) ||
-          (macroPhase == 'bot' && seed.$1 >= midR && !isNearCage(seed));
+          (macroPhase == 'bot' && seed.$1 > topHalfMaxRow && !isNearCage(seed));
       final int maxSeedDist = inTargetHalf ? 28 : 14;
       if (seedDist < 0 || seedDist > maxSeedDist) continue;
       final int seedGd = ghostDist[seed.$1][seed.$2];
@@ -271,6 +274,25 @@ extension _MazeSolverBlocks on MazeSolver {
         }
         trailHeatPenalty += trailHits * 1.5;
       }
+      // Corridor ghost-train congestion penalty: penalize sweeping into a
+      // corridor packed with multiple ghosts rolling along or near the block.
+      double trainPenalty = 0.0;
+      if (ghostGridPos.isNotEmpty) {
+        int corridorGhosts = 0;
+        for (final (double gr, double gc) in ghostGridPos) {
+          for (final (int, int) rc in routePellets) {
+            final double dr = gr - rc.$1;
+            if (dr.abs() > 4.5) continue;
+            final double dc = _wrappedDc(gc - rc.$2);
+            if (dr * dr + dc * dc <= 20.25) {
+              corridorGhosts++;
+              break;
+            }
+          }
+        }
+        trainPenalty =
+            corridorGhosts * 4.5 + (corridorGhosts >= 3 ? 15.0 : 0.0);
+      }
       final double blockScore =
           take * 3.0 +
           density * 4.0 -
@@ -283,7 +305,8 @@ extension _MazeSolverBlocks on MazeSolver {
           earlyStraightBonus +
           cornerFirstBonus +
           phaseBonusForCell(seed) -
-          trailHeatPenalty +
+          trailHeatPenalty -
+          trainPenalty +
           (overlapsPrev ? 6.0 : 0.0);
       candidates.add((blockScore, routePellets));
     }

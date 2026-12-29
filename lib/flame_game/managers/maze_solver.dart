@@ -69,19 +69,22 @@ class MazeSolver extends BaseComponent
   static final Paint _arrowHeadPaint = Paint()..style = PaintingStyle.fill;
 
   // --- Tuning parameters ---
-  static const double _seekAngularSpeed = 4.5; // ~0.70s for 180 deg
-  static const double _evadeAngularSpeed = 6.5; // ~0.48s for 180 deg
+  static const double _seekAngularSpeed = 9.0; // ~0.35s for 180 deg
+  static const double _evadeAngularSpeed = 14.0; // ~0.22s for 180 deg
   static const int _ghostAvoidSteps = 4;
   static const double _perpBrakeGain = 0.28;
   static const int _lookaheadSteps = 3;
 
   // --- Micro shared-gravity simulation parameters ---
-  static const int _simSteps = 8;
-  static const double _simDt = 0.09; // 0.72s total horizon
-  static const double _simGravityBlocks = 24.0;
+  static const int _simSteps = 10;
+  static const double _simDt = 0.09; // 0.90s total horizon
   static const double _simMaxSpeedBlocks = 26.0;
   static const double _simGhostRangeBlocks = 14.0;
-  static const int _simMaxGhosts = 8;
+  static const int _simMaxGhosts = 14;
+
+  /// Exact Forge2D gravity acceleration in grid blocks/s² for the active level.
+  double get _simGravityBlocks =>
+      game.level.levelSpeed / maze.dimensions.blockWidth;
 
   // --- Stuck detection ---
   static const double _stuckDistanceBlocks = 0.35;
@@ -99,6 +102,7 @@ class MazeSolver extends BaseComponent
   // --- Runtime state ---
   double _currentAngle = 0;
   double _desiredAngle = 0;
+  int _preferredRotDir = 0; // -1 CW, +1 CCW, 0 shortest smallAngle
   _SolverMode _mode = _SolverMode.sweep;
   double _repositionElapsed = 0;
   double _sweepElapsed = 0;
@@ -137,10 +141,8 @@ class MazeSolver extends BaseComponent
   double _lastSeekMinSep = 99.9;
 
   // --- Velocity & trail tracking ---
-  final Vector2 _lastTickPos = Vector2.zero();
   final Vector2 _pacVelBlocks = Vector2.zero();
   double _lastSpeedBlocksPerSec = 0;
-  final Map<Ghost, Vector2> _ghostLastPos = <Ghost, Vector2>{};
   final Map<Ghost, Vector2> _ghostVelBlocks = <Ghost, Vector2>{};
   final Map<Ghost, Queue<(double, int)>> _ghostRiskHistory =
       <Ghost, Queue<(double, int)>>{};
@@ -183,6 +185,7 @@ class MazeSolver extends BaseComponent
   Future<void> reset() async {
     _currentAngle = 0;
     _desiredAngle = 0;
+    _preferredRotDir = 0;
     _mode = _SolverMode.sweep;
     _repositionElapsed = 0;
     _sweepElapsed = 0;
@@ -211,10 +214,8 @@ class MazeSolver extends BaseComponent
     _lastGhostAhead = 99.0;
     _lastGhostSteps = 99;
     _lastSeekMinSep = 99.9;
-    _lastTickPos.setZero();
     _pacVelBlocks.setZero();
     _lastSpeedBlocksPerSec = 0;
-    _ghostLastPos.clear();
     _ghostVelBlocks.clear();
     _ghostRiskHistory.clear();
     _lastTopThreats = <_GhostThreat>[];
@@ -285,17 +286,14 @@ class MazeSolver extends BaseComponent
     if (world.pacmans.pacmanList.isEmpty) return;
     final Pacman pac = world.pacmans.pacmanList.first;
     final double bw = maze.dimensions.blockWidth;
-    if (dt > 0 && !_lastTickPos.isZero()) {
-      final double vx =
-          _wrappedDxBlocks(_lastTickPos.x, pac.position.x, bw) / dt;
-      final double vy = (pac.position.y - _lastTickPos.y) / bw / dt;
-      _pacVelBlocks.setValues(
-        _pacVelBlocks.x * 0.6 + vx * 0.4,
-        _pacVelBlocks.y * 0.6 + vy * 0.4,
-      );
+    if (pac.current == CharacterState.dead ||
+        pac.current == CharacterState.spawning) {
+      _pacVelBlocks.setZero();
+      _lastSpeedBlocksPerSec = 0;
+    } else {
+      _pacVelBlocks.setValues(pac.velocity.x / bw, pac.velocity.y / bw);
       _lastSpeedBlocksPerSec = _pacVelBlocks.length;
     }
-    _lastTickPos.setFrom(pac.position);
 
     final (int, int) rawPacCell = _worldToCell(pac.position);
     final (int, int) pacCell = _nearestPassable(rawPacCell.$1, rawPacCell.$2);
@@ -351,6 +349,7 @@ class MazeSolver extends BaseComponent
       _pendingDeathAnalysis = '';
       _currentAngle = 0;
       _desiredAngle = 0;
+      _preferredRotDir = 0;
       _pacVelBlocks.setZero();
       _recentTrail.clear();
       _stuckElapsed = 0;
@@ -360,6 +359,7 @@ class MazeSolver extends BaseComponent
     if (pac.current == CharacterState.dead ||
         pac.current == CharacterState.spawning) {
       _currentAngle = 0;
+      _preferredRotDir = 0;
       return;
     }
 
@@ -369,6 +369,7 @@ class MazeSolver extends BaseComponent
     if (_recoveryRemaining > 0 && gSteps > 5) {
       _recoveryRemaining -= dt;
       _desiredAngle = _recoveryAngle;
+      _preferredRotDir = 0;
       _mode = _SolverMode.stuck;
     } else {
       _recoveryRemaining = 0;
@@ -465,11 +466,21 @@ class MazeSolver extends BaseComponent
       }
     }
 
-    // Smoothly rotate toward desired angle.
-    final double maxSpeed = _mode == _SolverMode.reposition
-        ? _evadeAngularSpeed
-        : _seekAngularSpeed;
-    final double diff = smallAngle(_desiredAngle - _currentAngle);
+    // Smoothly rotate toward desired angle along the chosen arc direction.
+    final bool fastTurn =
+        _mode == _SolverMode.reposition ||
+        _lastMicroReason == 'cageExit' ||
+        _lastMicroReason == 'cageGrab';
+    final double maxSpeed = fastTurn ? _evadeAngularSpeed : _seekAngularSpeed;
+    final double shortestDiff = smallAngle(_desiredAngle - _currentAngle);
+    double diff = shortestDiff;
+    if (_preferredRotDir != 0 && shortestDiff.abs() > 0.35) {
+      if (_preferredRotDir > 0 && diff < 0) {
+        diff += 2 * pi;
+      } else if (_preferredRotDir < 0 && diff > 0) {
+        diff -= 2 * pi;
+      }
+    }
     final double maxStep = maxSpeed * dt;
     final double step = diff.clamp(-maxStep, maxStep);
     _currentAngle = smallAngle(_currentAngle + step);

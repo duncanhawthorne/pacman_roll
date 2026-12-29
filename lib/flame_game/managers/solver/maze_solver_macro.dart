@@ -75,6 +75,10 @@ extension _MazeSolverMacro on MazeSolver {
     final int midR = _rows ~/ 2;
     final int midC = _cols ~/ 2;
     final (int, int) ghostStartCell = _worldToCell(maze.dimensions.ghostStart);
+    // Top half is strictly the rows above the ghost-cage / portal band
+    // (rows 1..9 on _p1Encoded), so lower highway cells (rows 10..14) never
+    // trap Life 2 in 'top' phase once the true top half is 100% clean.
+    final int topHalfMaxRow = (ghostStartCell.$1 - 2).clamp(6, midR - 1);
     // Exact 6-8 difficult pellets directly above/beside the cage spawn point
     // (in _p1Encoded: rows 8..9, cols 10..20 around ghostStart at (15, 11)).
     bool isNearCage((int, int) c) =>
@@ -84,7 +88,7 @@ extension _MazeSolverMacro on MazeSolver {
     int topRem = 0;
     int topNonCageRem = 0;
     for (final (int, int) c in pelletByCell.keys) {
-      if (c.$1 < midR) {
+      if (c.$1 <= topHalfMaxRow) {
         topRem++;
         if (!isNearCage(c)) topNonCageRem++;
       }
@@ -212,19 +216,34 @@ extension _MazeSolverMacro on MazeSolver {
         if (isNearCage(cell)) {
           return -24.0;
         }
-        return cell.$1 < midR ? -8.0 : -28.0;
+        return cell.$1 <= topHalfMaxRow ? -8.0 : -28.0;
       }
       if (macroPhase == 'top') {
         if (isNearCage(cell)) {
           return cageCellSafeNow(cell) ? 24.0 : -24.0;
         }
-        return cell.$1 < midR ? 26.0 : -16.0;
+        return cell.$1 <= topHalfMaxRow ? 26.0 : -16.0;
       }
       if (macroPhase == 'bot') {
         if (isNearCage(cell)) {
           return cageCellSafeNow(cell) ? 8.0 : -24.0;
         }
-        return cell.$1 >= midR ? 18.0 : -10.0;
+        if (game.level.multipleSpawningGhosts && !game.level.homingGhosts) {
+          // Bottom-up sweep: clear row 29 and bottom corners first while
+          // ghost count is low, then work upward while trapping ghosts in the
+          // empty top half.
+          if (cell.$1 >= _rows - 4) {
+            return ghostCount <= 14 ? 32.0 : 22.0;
+          }
+          if (cell.$1 >= _rows - 8) {
+            return 22.0;
+          }
+          if (cell.$1 >= midR) {
+            return 16.0;
+          }
+          return 10.0;
+        }
+        return cell.$1 > topHalfMaxRow ? 18.0 : -10.0;
       }
       return 0.0;
     }
@@ -249,7 +268,7 @@ extension _MazeSolverMacro on MazeSolver {
       vyNorm: vyNorm,
       trailSet: trailSet,
       macroPhase: macroPhase,
-      midR: midR,
+      topHalfMaxRow: topHalfMaxRow,
       isNearCage: isNearCage,
       cageCellSafeNow: cageCellSafeNow,
       phaseBonusForCell: phaseBonusForCell,

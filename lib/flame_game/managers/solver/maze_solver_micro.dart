@@ -62,28 +62,92 @@ extension _MazeSolverMicro on MazeSolver {
         ? _worldToGridFloat(maze.dimensions.ghostStart)
         : null;
 
-    // Direct cage-pocket rapid exit: while inside the horizontal inner pocket
-    // (rows 8..9, cols 11..13 on left or 16..18 on right) and `seekAngle` is
-    // pointing outward with no landed ghost blocking (`gSteps >= 3`), strongly
-    // commit to `cageExit` so MPC never overrides it down the drop-hole.
+    // Bulletproof Cage-Pocket State Machine (fixed-spawner levels):
+    // Once inside the left pocket (cols 10.4..13.8) or right pocket
+    // (cols 15.2..18.6) directly above the ghost spawner and no ghost is
+    // immediately blocking (`gSteps >= 3`):
+    //  - GRAB: collect all remaining pellets on this side, hugging the row-7
+    //    ceiling (+/-102 deg) whenever approaching/over the open pit so
+    //    Pacman cannot drop into the spawner.
+    //  - EXIT: once the side is clean, flip OVER THE TOP (through 180 deg UP,
+    //    never through 0 deg DOWN) to +/-102 deg while over the pit, then drop
+    //    to +/-68 deg (outward + slightly down) over solid floor to keep
+    //    ghosts pushed down while reaching the outer shaft (col 10 / col 19).
     if (spawnPointHazard != null && gSteps >= 3) {
       final (double pr0, double pc0) = _worldToGridFloat(pac.position);
-      final bool inHorizontalInnerPocket =
-          pr0 >= spawnPointHazard.$1 - 3.5 &&
-          pr0 <= spawnPointHazard.$1 - 1.5 &&
-          pc0 > spawnPointHazard.$2 - 4.5 &&
-          pc0 < spawnPointHazard.$2 + 3.5;
-      final bool exitingOutward =
-          (pc0 < spawnPointHazard.$2 && sin(seekAngle) > 0.7) ||
-          (pc0 > spawnPointHazard.$2 && sin(seekAngle) < -0.7);
-      if (inHorizontalInnerPocket && exitingOutward) {
+      final double spR = spawnPointHazard.$1;
+      final double spC = spawnPointHazard.$2;
+      final bool inPocketRows = pr0 >= spR - 3.6 && pr0 <= spR - 1.4;
+      final bool inLeftPocket =
+          inPocketRows && pc0 >= spC - 4.6 && pc0 <= spC - 1.2;
+      final bool inRightPocket =
+          inPocketRows && pc0 >= spC + 0.2 && pc0 <= spC + 3.6;
+      if (inLeftPocket || inRightPocket) {
+        final int spRi = spR.round();
+        final int spCi = spC.round();
+        bool hasSidePellet = false;
+        for (final Pellet pel in world.pellets.children.whereType<Pellet>()) {
+          final (int r, int c) = _worldToCell(pel.position);
+          if (r >= spRi - 4 && r <= spRi - 1) {
+            if (inLeftPocket && c >= spCi - 5 && c <= spCi - 2) {
+              hasSidePellet = true;
+              break;
+            }
+            if (inRightPocket && c >= spCi + 1 && c <= spCi + 4) {
+              hasSidePellet = true;
+              break;
+            }
+          }
+        }
+        int arcThroughUp(double from, double to) {
+          if (from < 0 && to > 0) return -1;
+          if (from > 0 && to < 0) return 1;
+          return 0;
+        }
+
+        final double targetAngle;
+        int rotDir = 0;
+        if (hasSidePellet) {
+          // Grab inward toward center wall: slightly down over solid floor,
+          // hugging row-7 ceiling (+/-102 deg) over the open pit.
+          if (inLeftPocket) {
+            final bool overPit = pc0 >= spC - 3.3;
+            targetAngle = overPit
+                ? (-102.0 * pi / 180.0)
+                : (-72.0 * pi / 180.0);
+          } else {
+            final bool overPit = pc0 <= spC + 2.3;
+            targetAngle = overPit ? (102.0 * pi / 180.0) : (72.0 * pi / 180.0);
+          }
+        } else {
+          // Exit outward to col 10 / col 19: hug ceiling over the pit and
+          // rotate strictly through 180 deg (UP), then tilt slightly down
+          // (+/-68 deg) once back over solid floor.
+          if (inLeftPocket) {
+            final bool nearPit = pc0 >= spC - 3.4;
+            targetAngle = nearPit ? (102.0 * pi / 180.0) : (68.0 * pi / 180.0);
+            if (nearPit) {
+              rotDir = arcThroughUp(_currentAngle, targetAngle);
+            }
+          } else {
+            final bool nearPit = pc0 <= spC + 2.4;
+            targetAngle = nearPit
+                ? (-102.0 * pi / 180.0)
+                : (-68.0 * pi / 180.0);
+            if (nearPit) {
+              rotDir = arcThroughUp(_currentAngle, targetAngle);
+            }
+          }
+        }
+
         _mode = _SolverMode.sweep;
-        _lastMicroReason = 'cageExit';
+        _preferredRotDir = rotDir;
+        _lastMicroReason = hasSidePellet ? 'cageGrab' : 'cageExit';
         _lastEmergencyEvade = false;
         _lastHighGroundActive = false;
         _lastFlushActive = false;
         _lastLCornerAnchor = false;
-        return seekAngle;
+        return targetAngle;
       }
     }
 
@@ -97,6 +161,7 @@ extension _MazeSolverMicro on MazeSolver {
       _lastLCornerAnchor = false;
       _lastEmergencyEvade = false;
       _evadeCommitRemaining = 0;
+      _preferredRotDir = 0;
       _lastMicroReason = 'clear';
       _repositionElapsed = 0;
       _mode = isSuper ? _SolverMode.superSeek : _SolverMode.sweep;
@@ -107,7 +172,7 @@ extension _MazeSolverMicro on MazeSolver {
     final double wpR = waypoint.$1.toDouble();
     final double wpC = waypoint.$2.toDouble();
 
-    // Candidate angles relative to seekAngle.
+    // 12 uniform 30-degree candidate angles relative to seekAngle.
     const List<double> offsets = <double>[
       0,
       pi / 6,
@@ -116,8 +181,10 @@ extension _MazeSolverMicro on MazeSolver {
       -pi / 3,
       pi / 2,
       -pi / 2,
-      3 * pi / 4,
-      -3 * pi / 4,
+      2 * pi / 3,
+      -2 * pi / 3,
+      5 * pi / 6,
+      -5 * pi / 6,
       pi,
     ];
 
@@ -126,7 +193,7 @@ extension _MazeSolverMicro on MazeSolver {
     ];
     // When moving fast, include the exact reverse-momentum braking angle
     // so REPOSITION can apply full counter-thrust against straightaway speed.
-    if (_lastSpeedBlocksPerSec > 8.0) {
+    if (_lastSpeedBlocksPerSec > 6.0) {
       candidateAngles.add(smallAngle(atan2(_pacVelBlocks.x, -_pacVelBlocks.y)));
     }
 
@@ -152,7 +219,18 @@ extension _MazeSolverMicro on MazeSolver {
     }
     _lastGhostSpread = initSpread;
 
-    // Evaluates a 1-stage (firstAngle == secondAngle) or 2-stage MPC rollout.
+    final double simGrav = _simGravityBlocks;
+
+    // 2-point line-of-sight wall check (1/3 and 2/3 along segment).
+    bool segmentOpen(double r1, double c1, double r2, double c2) {
+      final double dr = r2 - r1;
+      final double dc = _wrappedDc(c2 - c1);
+      return _isGridFloatPassable(r1 + dr / 3.0, c1 + dc / 3.0) &&
+          _isGridFloatPassable(r1 + dr * (2.0 / 3.0), c1 + dc * (2.0 / 3.0));
+    }
+
+    // Evaluates a 1-stage (firstAngle == secondAngle) or 2-stage MPC rollout,
+    // optionally constraining stage-1 rotation to CW (-1) or CCW (+1).
     ({
       double score,
       double minSep,
@@ -164,7 +242,7 @@ extension _MazeSolverMicro on MazeSolver {
       int endExits,
       int stage1BlockedSteps,
     })
-    evalRollout(double firstAngle, double secondAngle) {
+    evalRollout(double firstAngle, double secondAngle, {int rotDir = 0}) {
       final double off = smallAngle(firstAngle - seekAngle);
       double pr = pacR0;
       double pc = pacC0;
@@ -200,14 +278,22 @@ extension _MazeSolverMicro on MazeSolver {
 
       for (int s = 0; s < MazeSolver._simSteps; s++) {
         final double targetA = s < halfSteps ? firstAngle : secondAngle;
-        final double angDiff = smallAngle(targetA - simAngle);
+        final double shortDiff = smallAngle(targetA - simAngle);
+        double angDiff = shortDiff;
+        if (s < halfSteps && rotDir != 0 && shortDiff.abs() > 0.35) {
+          if (rotDir > 0 && angDiff < 0) {
+            angDiff += 2 * pi;
+          } else if (rotDir < 0 && angDiff > 0) {
+            angDiff -= 2 * pi;
+          }
+        }
         final double angStep = angDiff.clamp(
           -MazeSolver._evadeAngularSpeed * MazeSolver._simDt,
           MazeSolver._evadeAngularSpeed * MazeSolver._simDt,
         );
         simAngle = smallAngle(simAngle + angStep);
-        final double stepGx = -sin(simAngle) * MazeSolver._simGravityBlocks;
-        final double stepGy = cos(simAngle) * MazeSolver._simGravityBlocks;
+        final double stepGx = -sin(simAngle) * simGrav;
+        final double stepGy = cos(simAngle) * simGrav;
 
         pvx = (pvx + stepGx * MazeSolver._simDt).clamp(
           -MazeSolver._simMaxSpeedBlocks,
@@ -289,9 +375,7 @@ extension _MazeSolverMicro on MazeSolver {
           final double dr = pr - gr[i];
           final double dc = _wrappedDc(pc - gc[i]);
           double sep = sqrt(dr * dr + dc * dc);
-          final bool midOpen =
-              sep >= 6.0 ||
-              _isGridFloatPassable((pr + gr[i]) * 0.5, (pc + gc[i]) * 0.5);
+          final bool midOpen = sep >= 6.0 || segmentOpen(pr, pc, gr[i], gc[i]);
           if (sep < 5.0 && !midOpen) {
             sep += 4.0;
           } else if (sep < 6.0 && midOpen) {
@@ -340,9 +424,11 @@ extension _MazeSolverMicro on MazeSolver {
                 : (remPelletsMicro <= 10 ? 0.4 : 0.8);
             double sep = rawDist - buffer;
             if (sep < 5.0 &&
-                !_isGridFloatPassable(
-                  (pr + spawnPointHazard.$1) * 0.5,
-                  (pc + spawnPointHazard.$2) * 0.5,
+                !segmentOpen(
+                  pr,
+                  pc,
+                  spawnPointHazard.$1,
+                  spawnPointHazard.$2,
                 )) {
               sep += 4.0;
             }
@@ -386,7 +472,7 @@ extension _MazeSolverMicro on MazeSolver {
         final double dr = gr[i] - pr;
         final double dc = _wrappedDc(gc[i] - pc);
         double sep = sqrt(dr * dr + dc * dc);
-        if (sep < 5.0 && !_isGridFloatPassable(pr + dr * 0.5, pc + dc * 0.5)) {
+        if (sep < 5.0 && !segmentOpen(pr, pc, gr[i], gc[i])) {
           sep += 4.0;
         }
         if (sep < endMinSep) {
@@ -458,6 +544,21 @@ extension _MazeSolverMicro on MazeSolver {
       score += candBelowRatio * 14.0 * belowWeight;
       score += nextSeekBelowRatio * 14.0 * belowWeight;
       score += aboveGhostsScore * 14.0 * belowWeight;
+
+      // Inverted high ground in 'bot' phase (fixed-spawner levels): once the
+      // top half is 100% clean, reward holding gravity UP (unitGy < -0.25) so
+      // ghosts stay trapped in the empty top half (rows 0..10).
+      if (_lastMacroPhase == 'bot' &&
+          !game.level.homingGhosts &&
+          nG > 0 &&
+          belowWeight > 0 &&
+          unitGy < -0.25) {
+        int topTrapped = 0;
+        for (int i = 0; i < nG; i++) {
+          if (gr[i] < 11.0) topTrapped++;
+        }
+        score += (topTrapped / nG) * 10.0 * belowWeight;
+      }
 
       // Topological dead-end / pocket awareness: when evading or close to
       // ghosts, reward reaching multi-exit junctions (degree >= 3) and
@@ -591,17 +692,19 @@ extension _MazeSolverMicro on MazeSolver {
     }
 
     double bestAngle = seekAngle;
+    int bestRotDir = 0;
     double? bestStage2Angle;
     double bestScore = -1e12;
     double bestMinSep = 99.9;
     bool bestTacticalLCorner = false;
     int bestEndExits = 2;
     int bestStage1Blocked = 0;
-    final List<(double, double)> stage1Scored = <(double, double)>[];
+    final List<(double, double, int)> stage1Scored = <(double, double, int)>[];
 
     for (int candIdx = 0; candIdx < candidateAngles.length; candIdx++) {
       final double candAngle = candidateAngles[candIdx];
-      final ({
+      int candRotDir = 0;
+      ({
         double score,
         double minSep,
         double endMinSep,
@@ -613,6 +716,43 @@ extension _MazeSolverMicro on MazeSolver {
         int stage1BlockedSteps,
       })
       r = evalRollout(candAngle, candAngle);
+
+      // Arc-direction evaluation: for large reversals (> 109 deg), test both
+      // CW (-1) and CCW (+1) rotation arcs and keep the safer swing direction
+      // so Pacman never sweeps through a ghost corridor or down into a pit.
+      if (candIdx > 0 && smallAngle(candAngle - _currentAngle).abs() > 1.9) {
+        final ({
+          double score,
+          double minSep,
+          double endMinSep,
+          bool minSepFromSpawning,
+          double nextSeekBelowRatio,
+          double combinedBelowRatio,
+          bool tacticalLCorner,
+          int endExits,
+          int stage1BlockedSteps,
+        })
+        rCw = evalRollout(candAngle, candAngle, rotDir: -1);
+        final ({
+          double score,
+          double minSep,
+          double endMinSep,
+          bool minSepFromSpawning,
+          double nextSeekBelowRatio,
+          double combinedBelowRatio,
+          bool tacticalLCorner,
+          int endExits,
+          int stage1BlockedSteps,
+        })
+        rCcw = evalRollout(candAngle, candAngle, rotDir: 1);
+        if (rCw.score >= rCcw.score && rCw.score > r.score) {
+          r = rCw;
+          candRotDir = -1;
+        } else if (rCcw.score > rCw.score && rCcw.score > r.score) {
+          r = rCcw;
+          candRotDir = 1;
+        }
+      }
 
       // --- Two-Mode Transition Logic (SWEEP vs REPOSITION) ---
       if (candIdx == 0) {
@@ -667,6 +807,7 @@ extension _MazeSolverMicro on MazeSolver {
             _lastEscapeExits = r.endExits;
             _lastStage1Blocked = r.stage1BlockedSteps;
             _evadeCommitRemaining = 0;
+            _preferredRotDir = 0;
             _lastMicroReason = 'sweep';
             _repositionElapsed = 0;
             _mode = isSuper ? _SolverMode.superSeek : _SolverMode.sweep;
@@ -710,6 +851,7 @@ extension _MazeSolverMicro on MazeSolver {
             _lastEscapeExits = r.endExits;
             _lastStage1Blocked = r.stage1BlockedSteps;
             _evadeCommitRemaining = 0;
+            _preferredRotDir = 0;
             _lastMicroReason = timedOutSafely ? 'timeout' : 'exit';
             _repositionElapsed = 0;
             _sweepElapsed = 0;
@@ -720,8 +862,8 @@ extension _MazeSolverMicro on MazeSolver {
           _lastMicroReason = r.minSepFromSpawning ? 'hold_spn' : 'hold';
 
           // REPOSITION commitment / hysteresis: if we recently committed to an
-          // escape angle and it is still safe and moving (not wall-blocked),
-          // hold it instead of rocking back and forth between opposite angles.
+          // escape angle and it is still safe and moving (not wall-blocked or
+          // stalling with a nearby ghost), hold it instead of oscillating.
           if (_evadeCommitRemaining > 0) {
             final ({
               double score,
@@ -734,10 +876,17 @@ extension _MazeSolverMicro on MazeSolver {
               int endExits,
               int stage1BlockedSteps,
             })
-            cRoll = evalRollout(_evadeCommitAngle, _evadeCommitAngle);
+            cRoll = evalRollout(
+              _evadeCommitAngle,
+              _evadeCommitAngle,
+              rotDir: _preferredRotDir,
+            );
+            final bool stalledNearGhost =
+                _lastSpeedBlocksPerSec < 1.5 && cRoll.minSep < 3.0;
             if (cRoll.minSep >= 2.4 &&
                 cRoll.endMinSep >= 3.0 &&
-                cRoll.stage1BlockedSteps < 3) {
+                cRoll.stage1BlockedSteps < 2 &&
+                !stalledNearGhost) {
               _lastPredMinSep = cRoll.minSep;
               _lastLCornerAnchor = cRoll.tacticalLCorner;
               _lastEscapeExits = cRoll.endExits;
@@ -749,10 +898,11 @@ extension _MazeSolverMicro on MazeSolver {
         }
       }
 
-      stage1Scored.add((r.score, candAngle));
+      stage1Scored.add((r.score, candAngle, candRotDir));
       if (r.score > bestScore) {
         bestScore = r.score;
         bestAngle = candAngle;
+        bestRotDir = candRotDir;
         bestStage2Angle = null;
         bestMinSep = r.minSep;
         bestTacticalLCorner = r.tacticalLCorner;
@@ -765,11 +915,13 @@ extension _MazeSolverMicro on MazeSolver {
     // perpendicular follow-up turns (+/-90 deg) in the second half to discover
     // 2-step escape maneuvers (e.g. brake then drop into a side shaft).
     stage1Scored.sort(
-      ((double, double) a, (double, double) b) => b.$1.compareTo(a.$1),
+      ((double, double, int) a, (double, double, int) b) =>
+          b.$1.compareTo(a.$1),
     );
     final int branchCount = min(3, stage1Scored.length);
     for (int i = 0; i < branchCount; i++) {
       final double a1 = stage1Scored[i].$2;
+      final int dir1 = stage1Scored[i].$3;
       for (final double delta in const <double>[pi / 2, -pi / 2]) {
         final double a2 = smallAngle(a1 + delta);
         final ({
@@ -783,10 +935,11 @@ extension _MazeSolverMicro on MazeSolver {
           int endExits,
           int stage1BlockedSteps,
         })
-        r2 = evalRollout(a1, a2);
+        r2 = evalRollout(a1, a2, rotDir: dir1);
         if (r2.score > bestScore) {
           bestScore = r2.score;
           bestAngle = a1;
+          bestRotDir = dir1;
           bestStage2Angle = a2;
           bestMinSep = r2.minSep;
           bestTacticalLCorner = r2.tacticalLCorner;
@@ -803,6 +956,7 @@ extension _MazeSolverMicro on MazeSolver {
     _lastStage1Blocked = bestStage1Blocked;
     _evadeCommitAngle = bestAngle;
     _evadeCommitRemaining = 0.18;
+    _preferredRotDir = bestRotDir;
     _mode = _SolverMode.reposition;
     return bestAngle;
   }
