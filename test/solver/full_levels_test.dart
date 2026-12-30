@@ -17,39 +17,57 @@ void main() {
     for (int levelNum = 1; levelNum <= 10; levelNum++) {
       test('Level $levelNum (10 seeded runs)', () {
         const int trials = 10;
+        final int? forcedSeed = solverSeedOverride;
+        final List<int> seeds = forcedSeed != null
+            ? <int>[forcedSeed]
+            : List<int>.generate(trials, (int i) => 1000 + levelNum * 100 + i);
         int wins = 0;
         int totalDeaths = 0;
         int totalRem = 0;
         double totalSec = 0;
+        final List<int> failedSeeds = <int>[];
 
-        for (int i = 0; i < trials; i++) {
+        for (final int seed in seeds) {
           final HeadlessWorld world = HeadlessWorld(
             layout: p1,
             level: levels.getLevel(levelNum),
             useScriptedOpening: true,
             maxSimSeconds: 180.0,
-            seed: 1000 + levelNum * 100 + i,
+            seed: seed,
           );
           final HeadlessSimResult res = runHeadlessSimulation(world);
-          if (res.won) wins++;
+          if (res.won) {
+            wins++;
+          } else {
+            failedSeeds.add(res.seed);
+          }
           totalDeaths += res.deaths;
           totalRem += res.remainingPellets;
           totalSec += res.elapsedSec;
         }
 
+        final int runCount = seeds.length;
+        final String seedsStr = forcedSeed != null
+            ? 'seed=$forcedSeed'
+            : 'seeds=${seeds.first}..${seeds.last}';
+        final String failStr = failedSeeds.isEmpty
+            ? ''
+            : ' failedSeeds=$failedSeeds';
         // ignore: avoid_print
         print(
-          '[L$levelNum] wins=$wins/$trials '
-          'avgDeaths=${(totalDeaths / trials).toStringAsFixed(2)} '
-          'avgRem=${(totalRem / trials).toStringAsFixed(1)} '
-          'avgTime=${(totalSec / trials).toStringAsFixed(1)}s',
+          '[L$levelNum] wins=$wins/$runCount ($seedsStr) '
+          'avgDeaths=${(totalDeaths / runCount).toStringAsFixed(2)} '
+          'avgRem=${(totalRem / runCount).toStringAsFixed(1)} '
+          'avgTime=${(totalSec / runCount).toStringAsFixed(1)}s$failStr',
         );
 
-        final int minWins = levelNum <= 6 ? 9 : 5;
+        final int minWins = forcedSeed != null ? 1 : (levelNum <= 6 ? 9 : 5);
         expect(
           wins,
           greaterThanOrEqualTo(minWins),
-          reason: 'Level $levelNum won $wins/$trials (expected >= $minWins)',
+          reason:
+              'Level $levelNum won $wins/$runCount '
+              '(expected >= $minWins$failStr)',
         );
       });
     }

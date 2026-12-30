@@ -52,7 +52,7 @@ class HeadlessWorld implements SolverWorldAdapter {
     List<Vector2>? customGhostPositions,
     Vector2? customPacmanPosition,
     this.maxSimSeconds = 180.0,
-    int seed = 42,
+    this.seed = 42,
   }) : dimensions = MazeDimensions(layout: layout),
        _rng = Random(seed),
        _customGhostPositions = customGhostPositions,
@@ -73,6 +73,7 @@ class HeadlessWorld implements SolverWorldAdapter {
   @override
   final bool useScriptedOpening;
   final double maxSimSeconds;
+  final int seed;
   final Random _rng;
   final List<Vector2>? _customGhostPositions;
   final World _physicsWorld;
@@ -398,7 +399,15 @@ class HeadlessWorld implements SolverWorldAdapter {
   }
 }
 
+/// Optional exact seed override via `--dart-define=SOLVER_SEED=<int>`.
+int? get solverSeedOverride {
+  const String raw = String.fromEnvironment('SOLVER_SEED');
+  if (raw.isEmpty) return null;
+  return int.tryParse(raw);
+}
+
 typedef HeadlessSimResult = ({
+  int seed,
   bool won,
   int deaths,
   int remainingPellets,
@@ -415,6 +424,7 @@ HeadlessSimResult runHeadlessSimulation(HeadlessWorld world) {
       world.step(dt);
     }
     return (
+      seed: world.seed,
       won: world.isWon,
       deaths: world.deaths,
       remainingPellets: world.remainingPellets,

@@ -41,25 +41,44 @@ void _expectAtLeastWins({
   required HeadlessWorld Function(int seed) buildWorld,
   bool Function(HeadlessSimResult res)? extraCheck,
 }) {
+  final int? forcedSeed = solverSeedOverride;
+  final List<int> seeds = forcedSeed != null
+      ? <int>[forcedSeed]
+      : List<int>.generate(trials, (int i) => 100 + i);
   int wins = 0;
   double totalSec = 0;
   int totalDeaths = 0;
-  for (int i = 0; i < trials; i++) {
-    final HeadlessWorld world = buildWorld(100 + i);
+  final List<int> failedSeeds = <int>[];
+  for (final int seed in seeds) {
+    final HeadlessWorld world = buildWorld(seed);
     final HeadlessSimResult res = runHeadlessSimulation(world);
     totalSec += res.elapsedSec;
     totalDeaths += res.deaths;
-    if (res.won && (extraCheck == null || extraCheck(res))) wins++;
+    final bool ok = res.won && (extraCheck == null || extraCheck(res));
+    if (ok) {
+      wins++;
+    } else {
+      failedSeeds.add(res.seed);
+    }
   }
-  final String avgSec = (totalSec / trials).toStringAsFixed(1);
+  final int runCount = seeds.length;
+  final int requiredWins = forcedSeed != null ? 1 : minWins;
+  final String avgSec = (totalSec / runCount).toStringAsFixed(1);
+  final String seedsStr = forcedSeed != null
+      ? 'seed=$forcedSeed'
+      : 'seeds=${seeds.first}..${seeds.last}';
+  final String failStr = failedSeeds.isEmpty ? '' : ' failedSeeds=$failedSeeds';
   // ignore: avoid_print
   print(
-    '[$name] $wins/$trials passed (avgTime=${avgSec}s, deaths=$totalDeaths)',
+    '[$name] $wins/$runCount passed ($seedsStr, avgTime=${avgSec}s, '
+    'deaths=$totalDeaths$failStr)',
   );
   expect(
     wins,
-    greaterThanOrEqualTo(minWins),
-    reason: '$name passed only $wins/$trials (required >= $minWins/$trials)',
+    greaterThanOrEqualTo(requiredWins),
+    reason:
+        '$name passed only $wins/$runCount '
+        '(required >= $requiredWins/$runCount$failStr)',
   );
 }
 
