@@ -1,7 +1,7 @@
 import 'dart:math';
 
 import 'package:flame_forge2d/flame_forge2d.dart';
-import 'package:pacman_roll/flame_game/managers/solver/maze_solver_core.dart';
+import 'package:pacman_roll/flame_game/managers/maze_solver.dart';
 import 'package:pacman_roll/flame_game/managers/solver/solver_world_adapter.dart';
 import 'package:pacman_roll/flame_game/maze/maze.dart';
 import 'package:pacman_roll/flame_game/maze/maze_dimensions.dart';
@@ -10,18 +10,8 @@ import 'package:pacman_roll/flame_game/maze/maze_tiles.dart';
 import 'package:pacman_roll/level_selection/levels.dart';
 
 /// Decodes a mini-maze string list into the game's real [MazeLayout].
-MazeLayout decodeMiniMaze(List<String> encoded) {
-  final List<List<Tile>> grid = encoded
-      .map(
-        (String row) => List<Tile>.generate(
-          row.length,
-          (int i) => Tile.fromCode(row[i]),
-          growable: false,
-        ),
-      )
-      .toList(growable: false);
-  return MazeLayout.fromGrid(grid);
-}
+MazeLayout decodeMiniMaze(List<String> encoded) =>
+    MazeLayout.fromEncoded(encoded);
 
 /// Returns the real main game `_p1` [MazeLayout].
 MazeLayout mainGameMazeLayout() {
@@ -205,6 +195,10 @@ class HeadlessWorld implements SolverWorldAdapter {
   bool get winState => isWon;
   @override
   int get deaths => _deaths;
+  @override
+  double get stopwatchSec => elapsedSec;
+  @override
+  int get pelletsRemaining => remainingPellets;
 
   int get remainingPellets =>
       _pellets.where((_SimPellet p) => !p.collected).length;
@@ -413,7 +407,7 @@ typedef HeadlessSimResult = ({
 });
 
 HeadlessSimResult runHeadlessSimulation(HeadlessWorld world) {
-  final MazeSolverCore solver = MazeSolverCore(world);
+  final MazeSolver solver = MazeSolver.headless(world);
   try {
     while (!world.isDone) {
       final double dt = world.nextJitteredDt();

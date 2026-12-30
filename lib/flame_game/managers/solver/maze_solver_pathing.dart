@@ -31,10 +31,10 @@ extension _MazeSolverPathing on MazeSolver {
     q.add(start);
 
     final (int, int)? forbiddenSpawn =
-        (game.level.multipleSpawningGhosts && !game.level.homingGhosts)
+        (_adapter.multipleSpawningGhosts && !_adapter.homingGhosts)
         ? _nearestPassable(
-            _worldToCell(maze.dimensions.ghostStart).$1,
-            _worldToCell(maze.dimensions.ghostStart).$2,
+            _worldToCell(_adapter.ghostStart).$1,
+            _worldToCell(_adapter.ghostStart).$2,
           )
         : null;
 
@@ -42,7 +42,7 @@ extension _MazeSolverPathing on MazeSolver {
     // currently about to land (even if `ghostDist` withheld it to avoid
     // blinding forward routing from `start`).
     final Set<(int, int)> flyingLandingCells = <(int, int)>{};
-    if (game.level.homingGhosts && minSafeGhostDist >= 0) {
+    if (_adapter.homingGhosts && minSafeGhostDist >= 0) {
       for (final ({Vector2 pos, double landInSec}) spn
           in _spawningGhostsWithEta()) {
         final (int sr, int sc) = _worldToCell(spn.pos);
@@ -80,7 +80,7 @@ extension _MazeSolverPathing on MazeSolver {
     if (forbiddenSpawn != null) {
       bool hasLeftCagePellet = false;
       bool hasRightCagePellet = false;
-      for (final Pellet pel in world.pellets.children.whereType<Pellet>()) {
+      for (final SolverPellet pel in _adapter.pellets) {
         final (int pr, int pc) = _worldToCell(pel.position);
         if (inLeftCagePocket(pr, pc)) hasLeftCagePellet = true;
         if (inRightCagePocket(pr, pc)) hasRightCagePellet = true;

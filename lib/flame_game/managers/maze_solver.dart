@@ -6,16 +6,12 @@ import 'package:flame/components.dart';
 import 'package:flutter/foundation.dart';
 
 import '../components/base_component.dart';
-import '../components/ghost.dart';
-import '../components/pacman.dart';
-import '../components/pellet.dart';
-import '../components/sprite_character.dart';
-import '../components/super_pellet.dart';
 import '../custom_game.dart';
 import '../custom_world.dart';
 import '../effects/rotate_effect.dart';
 import '../maze/maze.dart';
-import '../maze/maze_layout.dart';
+import 'solver/flame_solver_adapter.dart';
+import 'solver/solver_world_adapter.dart';
 
 part 'solver/maze_solver_blocks.dart';
 part 'solver/maze_solver_debug.dart';
@@ -30,7 +26,7 @@ part 'solver/maze_solver_seek.dart';
 enum _SolverMode { sweep, reposition, superSeek, stuck }
 
 typedef _GhostThreat = ({
-  Ghost ghost,
+  SolverGhost ghost,
   int x,
   int y,
   int riskPct,
@@ -53,11 +49,25 @@ typedef _GhostThreat = ({
 /// - `maze_solver_debug.dart`: On-board visual debug overlays.
 class MazeSolver extends BaseComponent
     with HasWorldRef<CustomWorld>, HasGameRef<CustomGame> {
+  MazeSolver() : _adapterOverride = null;
+
+  /// Creates a headless [MazeSolver] driven directly by [adapter] (for tests).
+  MazeSolver.headless(SolverWorldAdapter adapter) : _adapterOverride = adapter;
+
+  final SolverWorldAdapter? _adapterOverride;
+  FlameSolverAdapter? _flameAdapter;
+  SolverWorldAdapter get _adapter =>
+      _adapterOverride ??
+      (_flameAdapter ??= FlameSolverAdapter(game: game, world: world));
+
   late final CustomGame game = gameRef;
   late final CustomWorld world = worldRef;
 
   /// Toggle to enable/disable the automated solver in debug builds.
   static const bool enabled = kDebugMode && true;
+
+  /// Number of ticks where column-funnel steering was active (for tests).
+  int funnelTriggers = 0;
 
   @override
   final int priority = 10;
@@ -83,8 +93,7 @@ class MazeSolver extends BaseComponent
   static const int _simMaxGhosts = 14;
 
   /// Exact Forge2D gravity acceleration in grid blocks/s² for the active level.
-  double get _simGravityBlocks =>
-      game.level.levelSpeed / maze.dimensions.blockWidth;
+  double get _simGravityBlocks => _adapter.levelSpeed / _adapter.blockWidth;
 
   // --- Stuck detection ---
   static const double _stuckDistanceBlocks = 0.35;
@@ -147,9 +156,9 @@ class MazeSolver extends BaseComponent
   // --- Velocity & trail tracking ---
   final Vector2 _pacVelBlocks = Vector2.zero();
   double _lastSpeedBlocksPerSec = 0;
-  final Map<Ghost, Vector2> _ghostVelBlocks = <Ghost, Vector2>{};
-  final Map<Ghost, Queue<(double, int)>> _ghostRiskHistory =
-      <Ghost, Queue<(double, int)>>{};
+  final Map<Object, Vector2> _ghostVelBlocks = <Object, Vector2>{};
+  final Map<Object, Queue<(double, int)>> _ghostRiskHistory =
+      <Object, Queue<(double, int)>>{};
   List<_GhostThreat> _lastTopThreats = <_GhostThreat>[];
   String _pendingDeathAnalysis = '';
   bool _capturedDeathSnapshot = false;
@@ -252,52 +261,51 @@ class MazeSolver extends BaseComponent
 
   @override
   void update(double dt) {
-    super.update(dt);
-    if (!enabled) return;
+    if (_adapterOverride == null) {
+      super.update(dt);
+      if (!enabled) return;
+    }
 
     // Capture collision-frame death analysis even when playState transitions
     // to PlayState.flourish on the death tick (before deathReset moves Pacman
     // and ghosts back to spawn).
-    if (world.pacmans.pacmanList.isNotEmpty) {
-      final Pacman pacCheck = world.pacmans.pacmanList.first;
-      if (pacCheck.current == CharacterState.dead && !_capturedDeathSnapshot) {
+    final SolverPacman? pacCheck = _adapter.pacman;
+    if (pacCheck != null) {
+      if (pacCheck.isDead && !_capturedDeathSnapshot) {
         _capturedDeathSnapshot = true;
         _ensureGridCache();
         _pendingDeathAnalysis = _buildDeathAnalysis(
           pacCheck.position,
           _dangerousGhosts(),
         );
-      } else if (pacCheck.current != CharacterState.dead) {
+      } else if (!pacCheck.isDead) {
         _capturedDeathSnapshot = false;
       }
     }
 
-    if (!game.isLive || game.playState != PlayState.gaming) return;
+    if (!_adapter.isLive) return;
 
     _ensureGridCache();
     _elapsedSec += dt;
     if (_initialPellets == 0) {
-      _initialPellets = world.pellets.pelletsRemainingNotifier.value;
+      _initialPellets = _adapter.pelletsRemaining;
     }
 
     // Report win/loss once.
-    if (game.session.isWonOrLost) {
+    if (_adapter.isWonOrLost) {
       if (!_reportedEnd) {
         _reportedEnd = true;
-        final String evt = world.pellets.winState ? 'WIN' : 'LOSE';
-        final Vector2 pos = world.pacmans.pacmanList.isNotEmpty
-            ? world.pacmans.pacmanList.first.position
-            : Vector2.zero();
+        final String evt = _adapter.winState ? 'WIN' : 'LOSE';
+        final Vector2 pos = _adapter.pacman?.position ?? Vector2.zero();
         _log('EVT=$evt', pacPos: pos, ghostCount: 0, ghostsStr: '-');
       }
       return;
     }
 
-    if (world.pacmans.pacmanList.isEmpty) return;
-    final Pacman pac = world.pacmans.pacmanList.first;
-    final double bw = maze.dimensions.blockWidth;
-    if (pac.current == CharacterState.dead ||
-        pac.current == CharacterState.spawning) {
+    final SolverPacman? pac = _adapter.pacman;
+    if (pac == null) return;
+    final double bw = _adapter.blockWidth;
+    if (pac.isDead || pac.isSpawning) {
       _pacVelBlocks.setZero();
       _lastSpeedBlocksPerSec = 0;
     } else {
@@ -309,7 +317,7 @@ class MazeSolver extends BaseComponent
     final (int, int) pacCell = _nearestPassable(rawPacCell.$1, rawPacCell.$2);
 
     // Track pellet-collection tempo (hunger timer).
-    final int curRemPellets = world.pellets.pelletsRemainingNotifier.value;
+    final int curRemPellets = _adapter.pelletsRemaining;
     if (_lastPelletCountForHunger < 0 ||
         curRemPellets < _lastPelletCountForHunger) {
       _lastPelletEatSec = _elapsedSec;
@@ -319,7 +327,7 @@ class MazeSolver extends BaseComponent
     // Record recent trail (0.5s on homing levels L7-L10 so immediate
     // backtracking is penalized while allowing crossing earlier paths once
     // clear of any flying-ghost landing target; 3.0s otherwise).
-    final double trailWindowSec = game.level.homingGhosts ? 0.5 : 3.0;
+    final double trailWindowSec = _adapter.homingGhosts ? 0.5 : 3.0;
     if (_recentTrail.isEmpty || _recentTrail.last.$1 != pacCell) {
       _recentTrail.addLast((pacCell, _elapsedSec));
     }
@@ -328,7 +336,7 @@ class MazeSolver extends BaseComponent
       _recentTrail.removeFirst();
     }
 
-    final List<Ghost> dangerGhosts = _dangerousGhosts();
+    final List<SolverGhost> dangerGhosts = _dangerousGhosts();
     _updateGhostVelocities(dangerGhosts, dt);
     _lastBelowPct = _computeBelowPct(pac.position, dangerGhosts, _currentAngle);
 
@@ -344,12 +352,12 @@ class MazeSolver extends BaseComponent
       return _formatAllGhosts(dangerGhosts, pacBfs.dist);
     }
 
-    if (pac.current != CharacterState.dead) {
+    if (!pac.isDead) {
       _updateGhostThreats(pac.position, dangerGhosts);
     }
 
     // Detect death event and sync angle after respawn flourish.
-    final int deaths = game.session.numberOfDeathsNotifier.value;
+    final int deaths = _adapter.deaths;
     if (deaths > _lastDeaths) {
       _lastDeaths = deaths;
       _log(
@@ -372,8 +380,7 @@ class MazeSolver extends BaseComponent
       _lastFunnelPos.setZero();
     }
 
-    if (pac.current == CharacterState.dead ||
-        pac.current == CharacterState.spawning) {
+    if (pac.isDead || pac.isSpawning) {
       _currentAngle = 0;
       _preferredRotDir = 0;
       return;
@@ -398,8 +405,8 @@ class MazeSolver extends BaseComponent
           // Pick a recovery angle that moves away from the ghost spawn point
           // (or nearest ghost), never into it.
           final Vector2 hazardPos =
-              (game.level.multipleSpawningGhosts && !game.level.homingGhosts)
-              ? maze.dimensions.ghostStart
+              (_adapter.multipleSpawningGhosts && !_adapter.homingGhosts)
+              ? _adapter.ghostStart
               : (dangerGhosts.isNotEmpty
                     ? dangerGhosts.first.position
                     : Vector2.zero());
@@ -483,6 +490,10 @@ class MazeSolver extends BaseComponent
       }
     }
 
+    if (_lastSeekReason.startsWith('funnel')) {
+      funnelTriggers++;
+    }
+
     // Smoothly rotate toward desired angle along the chosen arc direction.
     final bool fastTurn =
         _mode == _SolverMode.reposition ||
@@ -502,7 +513,7 @@ class MazeSolver extends BaseComponent
     final double maxStep = maxSpeed * dt;
     final double step = diff.clamp(-maxStep, maxStep);
     _currentAngle = smallAngle(_currentAngle + step);
-    world.dragRotate.setMazeAngle(_currentAngle);
+    _adapter.applyAngle(_currentAngle);
 
     // Periodic compact telemetry.
     _logTimer += dt;

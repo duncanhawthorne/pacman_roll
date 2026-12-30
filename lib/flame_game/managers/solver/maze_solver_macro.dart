@@ -12,14 +12,12 @@ extension _MazeSolverMacro on MazeSolver {
     bool wallStopTurn,
   })?
   _chooseMacroTarget(
-    Pacman pac,
+    SolverPacman pac,
     (int, int) pacCell,
     List<List<int>> ghostDist,
     int ghostCount,
   ) {
-    final List<Pellet> pellets = world.pellets.children
-        .whereType<Pellet>()
-        .toList();
+    final List<SolverPellet> pellets = _adapter.pellets;
     if (pellets.isEmpty) return null;
 
     ({List<List<int>> dist, List<List<(int, int)?>> parent}) bfs = _runBfs(
@@ -28,7 +26,7 @@ extension _MazeSolverMacro on MazeSolver {
       minSafeGhostDist: MazeSolver._ghostAvoidSteps,
     );
 
-    final Set<(int, int)> trailSet = game.level.homingGhosts
+    final Set<(int, int)> trailSet = _adapter.homingGhosts
         ? _recentTrail.map((((int, int), double) e) => e.$1).toSet()
         : <(int, int)>{};
     final int pacGhostDist = ghostDist[pacCell.$1][pacCell.$2];
@@ -43,24 +41,25 @@ extension _MazeSolverMacro on MazeSolver {
 
     // Compute centroid of active dangerous ghosts to bias staying "above" them
     // (opposite gravity direction) so falling ghosts fall away from Pacman.
-    final List<Ghost> activeGhosts = _dangerousGhosts();
+    final List<SolverGhost> activeGhosts = _dangerousGhosts();
     double ghostCenterX = 0;
     double ghostCenterY = 0;
     if (activeGhosts.isNotEmpty) {
-      for (final Ghost g in activeGhosts) {
+      for (final SolverGhost g in activeGhosts) {
         ghostCenterX += g.position.x;
         ghostCenterY += g.position.y;
       }
       ghostCenterX /= activeGhosts.length;
       ghostCenterY /= activeGhosts.length;
     }
-    final double bw = maze.dimensions.blockWidth;
+    final double bw = _adapter.blockWidth;
 
     // Update or acquire primary & secondary locked safe pellet blocks:
     // non-backtracking (potentially snaked) routes through the maze of 4..10
     // pellets that are safe and above the ghost pack.
-    final Map<(int, int), Pellet> pelletByCell = <(int, int), Pellet>{};
-    for (final Pellet p in pellets) {
+    final Map<(int, int), SolverPellet> pelletByCell =
+        <(int, int), SolverPellet>{};
+    for (final SolverPellet p in pellets) {
       final (int, int) rc = _worldToCell(p.position);
       pelletByCell[_nearestPassable(rc.$1, rc.$2)] = p;
     }
@@ -74,11 +73,13 @@ extension _MazeSolverMacro on MazeSolver {
     // 4) 'end': finish any remaining cage-adjacent pellets.
     final int midR = _rows ~/ 2;
     final int midC = _cols ~/ 2;
-    final (int, int) ghostStartCell = _worldToCell(maze.dimensions.ghostStart);
+    final (int, int) ghostStartCell = _worldToCell(_adapter.ghostStart);
     // Top half is strictly the rows above the ghost-cage / portal band
     // (rows 1..9 on _p1Encoded), so lower highway cells (rows 10..14) never
     // trap Life 2 in 'top' phase once the true top half is 100% clean.
-    final int topHalfMaxRow = (ghostStartCell.$1 - 2).clamp(6, midR - 1);
+    final int topHalfMaxRow = midR <= 6
+        ? max(1, midR - 1)
+        : (ghostStartCell.$1 - 2).clamp(6, midR - 1);
     // Exact 6-8 difficult pellets directly above/beside the cage spawn point
     // (in _p1Encoded: rows 8..9, cols 10..20 around ghostStart at (15, 11)).
     bool isNearCage((int, int) c) =>
@@ -94,11 +95,15 @@ extension _MazeSolverMacro on MazeSolver {
       }
     }
 
-    _advanceOpeningRoute(pacCell, pelletByCell, midC, isNearCage);
-    final int deaths = game.session.numberOfDeathsNotifier.value;
+    if (_adapter.useScriptedOpening) {
+      _advanceOpeningRoute(pacCell, pelletByCell, midC, isNearCage);
+    }
+    final int deaths = _adapter.deaths;
     final List<(int, int)> openRoute = _activeOpeningRoute;
     final bool inOpening =
-        deaths == 0 && _openingWaypointIdx < openRoute.length;
+        _adapter.useScriptedOpening &&
+        deaths == 0 &&
+        _openingWaypointIdx < openRoute.length;
     final String macroPhase = inOpening ? 'open' : (topRem > 0 ? 'top' : 'bot');
     _lastMacroPhase = macroPhase;
 
@@ -116,7 +121,10 @@ extension _MazeSolverMacro on MazeSolver {
       if (openRes != null) return openRes;
     }
 
-    if (!game.level.homingGhosts && macroPhase == 'top' && topNonCageRem == 0) {
+    if (_adapter.useScriptedOpening &&
+        !_adapter.homingGhosts &&
+        macroPhase == 'top' &&
+        topNonCageRem == 0) {
       final ({
         (int, int) target,
         (int, int) waypoint,
@@ -218,7 +226,7 @@ extension _MazeSolverMacro on MazeSolver {
       }
       if (macroPhase == 'top') {
         if (isNearCage(cell)) {
-          return (game.level.homingGhosts || cageCellSafeNow(cell))
+          return (_adapter.homingGhosts || cageCellSafeNow(cell))
               ? 28.0
               : -24.0;
         }
@@ -226,11 +234,9 @@ extension _MazeSolverMacro on MazeSolver {
       }
       if (macroPhase == 'bot') {
         if (isNearCage(cell)) {
-          return (game.level.homingGhosts || cageCellSafeNow(cell))
-              ? 8.0
-              : -24.0;
+          return (_adapter.homingGhosts || cageCellSafeNow(cell)) ? 8.0 : -24.0;
         }
-        if (game.level.multipleSpawningGhosts) {
+        if (_adapter.multipleSpawningGhosts) {
           // Bottom-up sweep: clear row 29 and bottom corners first while
           // ghost count is low, then work upward while trapping ghosts in the
           // empty top half (works on both fixed-spawner L3-L6 and homing L7-L10).
@@ -281,10 +287,10 @@ extension _MazeSolverMacro on MazeSolver {
     // Fixed-spawner early-clear: on L3-L6, clear pellets near the ghost spawn
     // point early while ghost count is low so they aren't left for endgame.
     final bool fixedSpawnerEarly =
-        game.level.multipleSpawningGhosts &&
-        !game.level.homingGhosts &&
+        _adapter.multipleSpawningGhosts &&
+        !_adapter.homingGhosts &&
         ghostCount <= 8;
-    final Vector2 spawnWorld = maze.dimensions.ghostStart;
+    final Vector2 spawnWorld = _adapter.ghostStart;
 
     // Quadrant / Region Completion ("Clean as You Go"): count remaining
     // pellets per 2x2 quadrant so Pacman finishes stragglers in its current
@@ -299,7 +305,7 @@ extension _MazeSolverMacro on MazeSolver {
     _lastPacQuadRem = quadCounts[pacQuad];
 
     // Scared ghosts for super-pellet hunt mode.
-    final List<Ghost> scaredGhosts = _scaredGhosts();
+    final List<SolverGhost> scaredGhosts = _scaredGhosts();
 
     ({
       (int, int) target,
@@ -320,7 +326,7 @@ extension _MazeSolverMacro on MazeSolver {
       // Opportunistic hunt mode: if a scared ghost is nearby, eat it to thin
       // the herd and buy safe sweeping time.
       if (scaredGhosts.isNotEmpty) {
-        for (final Ghost sg in scaredGhosts) {
+        for (final SolverGhost sg in scaredGhosts) {
           final (int, int) rc = _worldToCell(sg.position);
           final (int, int) c = _nearestPassable(rc.$1, rc.$2);
           final int d = dist[c.$1][c.$2];
@@ -336,7 +342,7 @@ extension _MazeSolverMacro on MazeSolver {
         }
       }
 
-      for (final Pellet p in pellets) {
+      for (final SolverPellet p in pellets) {
         final (int, int) rc = _worldToCell(p.position);
         final (int, int) c = _nearestPassable(rc.$1, rc.$2);
         final int d = dist[c.$1][c.$2];
@@ -379,7 +385,7 @@ extension _MazeSolverMacro on MazeSolver {
           final double len = sqrt(dx * dx + dy * dy);
           if (len > 1e-4) {
             final double dot = (dx / len) * vxNorm + (dy / len) * vyNorm;
-            cost -= dot * (game.level.homingGhosts ? 4.5 : 2.2);
+            cost -= dot * (_adapter.homingGhosts ? 4.5 : 2.2);
           }
         }
 
@@ -407,18 +413,18 @@ extension _MazeSolverMacro on MazeSolver {
 
         // Homing-ghost loop bias: prefer outer-ring perimeter pellets and
         // strongly avoid backtracking into our own recent wake.
-        if (game.level.homingGhosts) {
+        if (_adapter.homingGhosts) {
           final double normR = ((c.$1 / max(1, _rows - 1)) - 0.5).abs();
           final double normC = ((c.$2 / max(1, _cols - 1)) - 0.5).abs();
           cost -= (normR + normC) * 2.5;
           if (tag == 'free') tag = 'loop';
         }
         if (trailSet.isNotEmpty && trailSet.contains(c)) {
-          cost += game.level.homingGhosts ? 14.0 : 6.0;
+          cost += _adapter.homingGhosts ? 14.0 : 6.0;
         }
 
         // Opportunistically grab super pellets when ghosts are nearby or dense.
-        final bool isSuper = p is SuperPellet;
+        final bool isSuper = p.isSuper;
         if (isSuper && (pacGhostDist <= 10 || ghostCount >= 10) && d <= 14) {
           cost -= 12.0;
           tag = 'super';

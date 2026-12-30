@@ -3,20 +3,19 @@ part of '../maze_solver.dart';
 /// Grid cache, coordinate conversions, ghost spatial helpers, and BFS pathing.
 extension _MazeSolverGrid on MazeSolver {
   void _ensureGridCache() {
-    if (_cachedMazeId == maze.mazeId && _passable.isNotEmpty) {
+    if (_cachedMazeId == _adapter.mazeId && _passable.isNotEmpty) {
       return;
     }
-    _cachedMazeId = maze.mazeId;
-    final MazeLayout layout = maze.layout;
-    _rows = layout.length - 1;
-    _cols = layout.lengthH - 1;
+    _cachedMazeId = _adapter.mazeId;
+    _rows = _adapter.layoutRows - 1;
+    _cols = _adapter.layoutCols - 1;
     _passable = List<List<bool>>.generate(
       _rows,
       (int i) => List<bool>.generate(_cols, (int j) {
-        return !layout.wallAt(i, j) &&
-            !layout.wallAt(i + 1, j) &&
-            !layout.wallAt(i, j + 1) &&
-            !layout.wallAt(i + 1, j + 1);
+        return !_adapter.wallAt(i, j) &&
+            !_adapter.wallAt(i + 1, j) &&
+            !_adapter.wallAt(i, j + 1) &&
+            !_adapter.wallAt(i + 1, j + 1);
       }),
     );
     _cellDegree = List<List<int>>.generate(
@@ -152,10 +151,9 @@ extension _MazeSolverGrid on MazeSolver {
 
   /// Maps a world position to continuous grid coordinates `(r, c)`.
   (double, double) _worldToGridFloat(Vector2 pos) {
-    final double bw = maze.dimensions.blockWidth;
-    final MazeLayout layout = maze.layout;
-    final double c = pos.x / bw + layout.lengthH / 2 - 1.0;
-    final double r = pos.y / bw + layout.length / 2 - 1.0;
+    final double bw = _adapter.blockWidth;
+    final double c = pos.x / bw + _adapter.layoutCols / 2 - 1.0;
+    final double r = pos.y / bw + _adapter.layoutRows / 2 - 1.0;
     return (r, c);
   }
 
@@ -168,13 +166,7 @@ extension _MazeSolverGrid on MazeSolver {
   /// Maps a 2x2 cell `(i, j)` back to its world center position.
   Vector2 _cellToWorld(int i, int j) {
     final Vector2 out = Vector2.zero();
-    return maze.dimensions.locationOfIJ(
-      i,
-      j,
-      ioffset: 0.5,
-      joffset: 0.5,
-      output: out,
-    );
+    return _adapter.locationOfIJ(i, j, ioffset: 0.5, joffset: 0.5, output: out);
   }
 
   /// Finds the closest passable cell to `(i, j)` if `(i, j)` itself is blocked.
@@ -208,29 +200,20 @@ extension _MazeSolverGrid on MazeSolver {
     return _passable[ri][ci];
   }
 
-  List<Ghost> _dangerousGhosts() {
-    return world.ghosts.ghostList
-        .where(
-          (Ghost g) =>
-              g.current == CharacterState.normal ||
-              g.current == CharacterState.scaredIsh,
-        )
-        .toList();
+  List<SolverGhost> _dangerousGhosts() {
+    return _adapter.ghosts.where((SolverGhost g) => g.isDangerous).toList();
   }
 
-  List<Ghost> _scaredGhosts() {
-    return world.ghosts.ghostList
-        .where((Ghost g) => g.current == CharacterState.scared)
-        .toList();
+  List<SolverGhost> _scaredGhosts() {
+    return _adapter.ghosts.where((SolverGhost g) => g.isScared).toList();
   }
 
   /// Returns the landing world positions of all currently flying/spawning
   /// ghosts so the solver can treat those spots as active hazards immediately.
   List<Vector2> _spawningGhostTargets() {
     final List<Vector2> targets = <Vector2>[];
-    for (final Ghost g in world.ghosts.ghostList) {
-      if (g.current == CharacterState.spawning &&
-          g.spawnTargetPosition != null) {
+    for (final SolverGhost g in _adapter.ghosts) {
+      if (g.isSpawning && g.spawnTargetPosition != null) {
         targets.add(g.spawnTargetPosition!);
       }
     }
@@ -242,9 +225,8 @@ extension _MazeSolverGrid on MazeSolver {
   List<({Vector2 pos, double landInSec})> _spawningGhostsWithEta() {
     final List<({Vector2 pos, double landInSec})> out =
         <({Vector2 pos, double landInSec})>[];
-    for (final Ghost g in world.ghosts.ghostList) {
-      if (g.current == CharacterState.spawning &&
-          g.spawnTargetPosition != null) {
+    for (final SolverGhost g in _adapter.ghosts) {
+      if (g.isSpawning && g.spawnTargetPosition != null) {
         out.add((pos: g.spawnTargetPosition!, landInSec: g.spawnRemainingSec));
       }
     }
@@ -253,12 +235,12 @@ extension _MazeSolverGrid on MazeSolver {
 
   /// Returns percentage (0..100) of [ghosts] currently "below" Pacman in the
   /// screen/gravity downward direction `(-sin(angle), cos(angle))`.
-  int _computeBelowPct(Vector2 pacPos, List<Ghost> ghosts, double angle) {
+  int _computeBelowPct(Vector2 pacPos, List<SolverGhost> ghosts, double angle) {
     if (ghosts.isEmpty) return 100;
     final double gx = -sin(angle);
     final double gy = cos(angle);
     int belowCount = 0;
-    for (final Ghost g in ghosts) {
+    for (final SolverGhost g in ghosts) {
       final double dx = g.position.x - pacPos.x;
       final double dy = g.position.y - pacPos.y;
       if (dx * gx + dy * gy > 0) {
@@ -274,7 +256,7 @@ extension _MazeSolverGrid on MazeSolver {
   double _computeBelowRatioAtGrid(
     double pacR,
     double pacC,
-    List<Ghost> ghosts,
+    List<SolverGhost> ghosts,
     double angle,
   ) {
     if (ghosts.isEmpty) return 1.0;
@@ -282,7 +264,7 @@ extension _MazeSolverGrid on MazeSolver {
     final double gy = cos(angle);
     double belowWeight = 0;
     double totalWeight = 0;
-    for (final Ghost g in ghosts) {
+    for (final SolverGhost g in ghosts) {
       final (double gr, double gc) = _worldToGridFloat(g.position);
       final double dx = gc - pacC;
       final double dy = gr - pacR;
@@ -317,13 +299,13 @@ extension _MazeSolverGrid on MazeSolver {
     return sqrt(dx * dx + dy * dy);
   }
 
-  void _updateGhostVelocities(List<Ghost> ghosts, double dt) {
-    final double bw = maze.dimensions.blockWidth;
-    final Set<Ghost> activeSet = ghosts.toSet();
-    _ghostVelBlocks.removeWhere((Ghost g, _) => !activeSet.contains(g));
-    for (final Ghost g in ghosts) {
+  void _updateGhostVelocities(List<SolverGhost> ghosts, double dt) {
+    final double bw = _adapter.blockWidth;
+    final Set<Object> activeSet = ghosts.map((SolverGhost g) => g.id).toSet();
+    _ghostVelBlocks.removeWhere((Object id, _) => !activeSet.contains(id));
+    for (final SolverGhost g in ghosts) {
       _ghostVelBlocks
-          .putIfAbsent(g, Vector2.zero)
+          .putIfAbsent(g.id, Vector2.zero)
           .setValues(g.velocity.x / bw, g.velocity.y / bw);
     }
   }
@@ -338,7 +320,7 @@ extension _MazeSolverGrid on MazeSolver {
   /// immediate backtracking). Once Pacman moves > 3 blocks away OR the ghost
   /// is within 0.45s of landing, its target cell is seeded at `gDist = 0`.
   List<List<int>> _computeGhostDistGrid(
-    List<Ghost> dangerGhosts, {
+    List<SolverGhost> dangerGhosts, {
     Vector2? pacPos,
   }) {
     const int inf = 999;
@@ -353,7 +335,7 @@ extension _MazeSolverGrid on MazeSolver {
     }
 
     final Queue<(int, int)> q = Queue<(int, int)>();
-    for (final Ghost g in dangerGhosts) {
+    for (final SolverGhost g in dangerGhosts) {
       final (int gi, int gj) = _worldToCell(g.position);
       final (int pi, int pj) = _nearestPassable(gi, gj);
       if (gDist[pi][pj] != 0) {
@@ -365,9 +347,9 @@ extension _MazeSolverGrid on MazeSolver {
     // Treat the landing position of currently flying/spawning ghosts as active
     // hazards, except brand-new homing spawns right under Pacman's feet while
     // Pacman is still rolling out of them.
-    final double bw = maze.dimensions.blockWidth;
+    final double bw = _adapter.blockWidth;
     for (final ({Vector2 pos, double landInSec}) spn in spawningEtas) {
-      if (game.level.homingGhosts &&
+      if (_adapter.homingGhosts &&
           pacPos != null &&
           spn.landInSec > 0.45 &&
           _wrappedDistBlocks(pacPos, spn.pos, bw) <= 3.0) {
@@ -386,9 +368,9 @@ extension _MazeSolverGrid on MazeSolver {
     // and at <= 6 pellets only block the exact spawn cell itself (no BFS flood)
     // so Pacman never routes directly through the spawner while still freely
     // sweeping adjacent pellets.
-    final int remPellets = world.pellets.children.length;
-    if (game.level.multipleSpawningGhosts && !game.level.homingGhosts) {
-      final (int si, int sj) = _worldToCell(maze.dimensions.ghostStart);
+    final int remPellets = _adapter.pelletsRemaining;
+    if (_adapter.multipleSpawningGhosts && !_adapter.homingGhosts) {
+      final (int si, int sj) = _worldToCell(_adapter.ghostStart);
       final (int pi, int pj) = _nearestPassable(si, sj);
       if (remPellets > 6) {
         final int seedDist = remPellets <= 10 ? 2 : 1;

@@ -76,17 +76,17 @@ extension _MazeSolverOpening on MazeSolver {
   ];
 
   List<(int, int)> get _activeOpeningRoute =>
-      game.level.homingGhosts ? _homingOpeningRoute : _openingRoute;
+      _adapter.homingGhosts ? _homingOpeningRoute : _openingRoute;
 
   /// Advances `_openingWaypointIdx` past reached waypoints, already-cleared
   /// cage pockets, and already-cleared corridor segments.
   void _advanceOpeningRoute(
     (int, int) pacCell,
-    Map<(int, int), Pellet> pelletByCell,
+    Map<(int, int), SolverPellet> pelletByCell,
     int midC,
     bool Function((int, int)) isNearCage,
   ) {
-    final int deaths = game.session.numberOfDeathsNotifier.value;
+    final int deaths = _adapter.deaths;
     final List<(int, int)> route = _activeOpeningRoute;
     if (deaths != 0 || _openingWaypointIdx >= route.length) return;
 
@@ -117,9 +117,7 @@ extension _MazeSolverOpening on MazeSolver {
       final int distToWp =
           (pacCell.$1 - wp.$1).abs() + (pacCell.$2 - wp.$2).abs();
       final bool isBridgeWp =
-          game.level.homingGhosts &&
-          wp.$1 == 11 &&
-          (wp.$2 == 13 || wp.$2 == 16);
+          _adapter.homingGhosts && wp.$1 == 11 && (wp.$2 == 13 || wp.$2 == 16);
       final bool emptyCageWp =
           (isNearCage(wp) || isBridgeWp) &&
           !isNearCage(pacCell) &&
@@ -140,7 +138,7 @@ extension _MazeSolverOpening on MazeSolver {
     // forward to the nearest remaining uncollected waypoint or cleanly exit
     // `'open'` into `'top'`. Measuring distance to the segment (not just
     // `curWp`) preserves long full-width sweeps like `(5, 27) -> (5, 2)`.
-    if (game.level.homingGhosts &&
+    if (_adapter.homingGhosts &&
         _elapsedSec > 3.5 &&
         _openingWaypointIdx < route.length) {
       final (int, int) curWp = route[_openingWaypointIdx];
@@ -193,7 +191,7 @@ extension _MazeSolverOpening on MazeSolver {
     final List<(int, int)> route = _activeOpeningRoute;
     final (int, int) rawOpenWp = route[_openingWaypointIdx];
     final (int, int) openTarget = _nearestPassable(rawOpenWp.$1, rawOpenWp.$2);
-    final int minWpGhostDist = game.level.homingGhosts ? 3 : 5;
+    final int minWpGhostDist = _adapter.homingGhosts ? 3 : 5;
     if (bfs.dist[openTarget.$1][openTarget.$2] <= 0 ||
         ghostDist[openTarget.$1][openTarget.$2] < minWpGhostDist) {
       return null;
@@ -267,7 +265,7 @@ extension _MazeSolverOpening on MazeSolver {
   })?
   _tryTopDownCageAttack(
     (int, int) pacCell,
-    Map<(int, int), Pellet> pelletByCell,
+    Map<(int, int), SolverPellet> pelletByCell,
     int midC,
     bool Function((int, int)) isNearCage,
     ({List<List<int>> dist, List<List<(int, int)?>> parent}) bfs,

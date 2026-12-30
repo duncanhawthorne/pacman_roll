@@ -82,6 +82,12 @@ class FlameSolverAdapter implements SolverWorldAdapter {
   int get deaths => game.session.numberOfDeathsNotifier.value;
 
   @override
+  double get stopwatchSec => game.session.stopwatchMilliSeconds / 1000.0;
+
+  @override
+  int get pelletsRemaining => world.pellets.pelletsRemainingNotifier.value;
+
+  @override
   SolverPacman? get pacman {
     if (world.pacmans.pacmanList.isEmpty) return null;
     final Pacman pac = world.pacmans.pacmanList.first;

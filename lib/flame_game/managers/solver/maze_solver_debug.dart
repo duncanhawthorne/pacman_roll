@@ -232,7 +232,7 @@ extension _MazeSolverDebug on MazeSolver {
     // Predicted ghost danger areas (~0.48s ahead under current gravity):
     // draws each nearby ghost's projected path and future landing disc so
     // upcoming danger zones are visible before ghosts arrive.
-    final List<Ghost> activeGhosts = _dangerousGhosts();
+    final List<SolverGhost> activeGhosts = _dangerousGhosts();
     if (activeGhosts.isNotEmpty) {
       final double stepGx = -sin(_currentAngle) * _simGravityBlocks;
       final double stepGy = cos(_currentAngle) * _simGravityBlocks;
@@ -255,13 +255,13 @@ extension _MazeSolverDebug on MazeSolver {
         ..strokeCap = StrokeCap.round
         ..style = PaintingStyle.stroke;
 
-      for (final Ghost g in activeGhosts) {
+      for (final SolverGhost g in activeGhosts) {
         if (pacPos.distanceTo(g.position) / bw >
             MazeSolver._simGhostRangeBlocks) {
           continue;
         }
         var (double gr, double gc) = _worldToGridFloat(g.position);
-        final Vector2? gv = _ghostVelBlocks[g];
+        final Vector2? gv = _ghostVelBlocks[g.id];
         double gvx = gv?.x ?? 0;
         double gvy = gv?.y ?? 0;
         final Offset gStart = Offset(g.position.x, g.position.y);
@@ -468,15 +468,15 @@ extension _MazeSolverDebug on MazeSolver {
     }
 
     // 4) Top 3 closest dangerous ghosts highlighted in red/orange.
-    final List<Ghost> danger = _dangerousGhosts()
+    final List<SolverGhost> danger = _dangerousGhosts()
       ..sort(
-        (Ghost a, Ghost b) => a.position
+        (SolverGhost a, SolverGhost b) => a.position
             .distanceTo(pacPos)
             .compareTo(b.position.distanceTo(pacPos)),
       );
     final int highlightCount = min(3, danger.length);
     for (int i = 0; i < highlightCount; i++) {
-      final Ghost g = danger[i];
+      final SolverGhost g = danger[i];
       final Offset gOff = Offset(g.position.x, g.position.y);
       final double distBlocks = g.position.distanceTo(pacPos) / bw;
       final bool isAbove =
@@ -505,13 +505,13 @@ extension _MazeSolverDebug on MazeSolver {
     }
 
     // 4b) Scared ghosts highlighted in bright blue (hunt targets).
-    final List<Ghost> scared = _scaredGhosts();
+    final List<SolverGhost> scared = _scaredGhosts();
     if (scared.isNotEmpty) {
       final Paint scaredPaint = Paint()
         ..color = const Color(0xDD2979FF)
         ..strokeWidth = bw * 0.18
         ..style = PaintingStyle.stroke;
-      for (final Ghost sg in scared) {
+      for (final SolverGhost sg in scared) {
         canvas.drawCircle(
           Offset(sg.position.x, sg.position.y),
           bw * 0.75,

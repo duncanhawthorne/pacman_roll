@@ -26,7 +26,7 @@ extension _MazeSolverSeek on MazeSolver {
     final double dy = targetWorld.y - pacPos.y;
     // Handle horizontal wrap-around portal: if the waypoint wrapped across
     // the left/right tunnel, steer into the portal rather than across the maze.
-    final double boardWidth = _cols * maze.dimensions.blockWidth;
+    final double boardWidth = _cols * _adapter.blockWidth;
     if (dx.abs() > boardWidth * 0.5) {
       dx -= dx.sign * boardWidth;
     }
@@ -58,14 +58,11 @@ extension _MazeSolverSeek on MazeSolver {
     // Straightaway ghost-ahead speed cap: scale lookahead with current speed
     // so Pacman brakes well before reaching a ghost further down a long
     // corridor (at spd=18, stopping + rotation lead needs ~15 cells).
-    final double bw = maze.dimensions.blockWidth;
+    final double bw = _adapter.blockWidth;
     final double aheadRange = max(8.5, vDotU * 0.85 + 2.0).clamp(8.5, 18.0);
     double minGhostAhead = 99.0;
-    for (final Ghost g in world.ghosts.ghostList) {
-      if (g.current == CharacterState.scared ||
-          g.current == CharacterState.scaredIsh ||
-          g.current == CharacterState.dead ||
-          g.current == CharacterState.spawning) {
+    for (final SolverGhost g in _adapter.ghosts) {
+      if (!g.isDangerous) {
         continue;
       }
       final double gdx = _wrappedDxBlocks(pacPos.x, g.position.x, bw);
@@ -97,10 +94,10 @@ extension _MazeSolverSeek on MazeSolver {
     }
     double cruiseLimit = _lastMacroPhase == 'end'
         ? 6.5
-        : (earlySprint ? 18.0 : (game.level.homingGhosts ? 10.5 : 9.0));
+        : (earlySprint ? 18.0 : (_adapter.homingGhosts ? 10.5 : 9.0));
     final int activeGhostCount = _dangerousGhosts().length;
     if (activeGhostCount >= 10) {
-      final double crowdedStraight = game.level.homingGhosts ? 9.0 : 7.8;
+      final double crowdedStraight = _adapter.homingGhosts ? 9.0 : 7.8;
       cruiseLimit = min(cruiseLimit, stepsToTurn <= 3 ? 6.5 : crowdedStraight);
     }
     if (nextLegAngle != null && !wallStopTurn && stepsToTurn <= 8) {
@@ -206,7 +203,7 @@ extension _MazeSolverSeek on MazeSolver {
     // pauses (<= 0.40s) to nudge nearby same-half ghosts onto the left/right
     // vertical drain highways (col 7 / col 22) and drop them away from Pacman.
     bool homingFunnelHandled = false;
-    if (game.level.homingGhosts) {
+    if (_adapter.homingGhosts) {
       _funnelCooldownSec = max(0.0, _funnelCooldownSec - dt);
       if (!_lastFunnelPos.isZero() &&
           pacPos.distanceTo(_lastFunnelPos) >= 3.5 * bw) {
@@ -217,10 +214,10 @@ extension _MazeSolverSeek on MazeSolver {
       final bool drainDown = _lastMacroPhase != 'bot' && pr <= 10;
       final bool drainUp = _lastMacroPhase == 'bot' && pr >= 18;
       if (drainDown || drainUp) {
-        final List<Ghost> activeGhosts = _dangerousGhosts();
+        final List<SolverGhost> activeGhosts = _dangerousGhosts();
         int? bestFunnelDc;
         double bestFunnelMetric = double.infinity;
-        for (final Ghost g in activeGhosts) {
+        for (final SolverGhost g in activeGhosts) {
           final (int gr, int gc) = _worldToCell(g.position);
           final bool sameHalf = drainDown ? gr <= 11 : gr >= 18;
           if (!sameHalf) continue;
@@ -354,17 +351,13 @@ extension _MazeSolverSeek on MazeSolver {
       final double nx = -uy;
       final double ny = ux;
       double herdSign = 0.0;
-      final List<Ghost> activeGhosts = _dangerousGhosts();
-      final bool multiSpawner = game.level.multipleSpawningGhosts;
+      final List<SolverGhost> activeGhosts = _dangerousGhosts();
+      final bool multiSpawner = _adapter.multipleSpawningGhosts;
       final int pacRowNow = _worldToCell(pacPos).$1;
       final bool homingTopDrain =
-          game.level.homingGhosts &&
-          _lastMacroPhase != 'bot' &&
-          pacRowNow <= 10;
+          _adapter.homingGhosts && _lastMacroPhase != 'bot' && pacRowNow <= 10;
       final bool homingBotDrain =
-          game.level.homingGhosts &&
-          _lastMacroPhase == 'bot' &&
-          pacRowNow >= 10;
+          _adapter.homingGhosts && _lastMacroPhase == 'bot' && pacRowNow >= 10;
       if ((homingTopDrain || homingBotDrain) && ux.abs() > 0.8) {
         // Half-aware drain tilt on homing levels, gated on Pacman actually
         // being in that half so the opening dash along row 23 doesn't pull
@@ -374,7 +367,7 @@ extension _MazeSolverSeek on MazeSolver {
       } else if (activeGhosts.isNotEmpty) {
         double gxSum = 0;
         double gySum = 0;
-        for (final Ghost g in activeGhosts) {
+        for (final SolverGhost g in activeGhosts) {
           gxSum += g.position.x - pacPos.x;
           gySum += g.position.y - pacPos.y;
         }
@@ -423,9 +416,9 @@ extension _MazeSolverSeek on MazeSolver {
     // Pacman rolls rapidly across the pocket.
     // Once at the outer vertical shaft (col 10 or col 19), stop overriding so
     // normal MPC handles climbing up to row 5 safely around ghosts.
-    if (game.level.multipleSpawningGhosts && !game.level.homingGhosts) {
+    if (_adapter.multipleSpawningGhosts && !_adapter.homingGhosts) {
       final (int pr, int pc) = _worldToCell(pacPos);
-      final (int spR, int spC) = _worldToCell(maze.dimensions.ghostStart);
+      final (int spR, int spC) = _worldToCell(_adapter.ghostStart);
       if (pr >= spR - 3 && pr <= spR - 1) {
         final bool inLeftInner = pc >= spC - 4 && pc <= spC - 2;
         final bool inRightInner = pc >= spC + 1 && pc <= spC + 3;

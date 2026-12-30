@@ -8,20 +8,22 @@ extension _MazeSolverLogging on MazeSolver {
   /// Computes a 0..100% threat risk factor for each dangerous ghost based on
   /// distance and closing velocity, records rolling risk history, and caches
   /// the top 3 highest-risk ghosts in `_lastTopThreats`.
-  void _updateGhostThreats(Vector2 pacPos, List<Ghost> dangerGhosts) {
-    final double bw = maze.dimensions.blockWidth;
-    final Set<Ghost> activeSet = dangerGhosts.toSet();
-    _ghostRiskHistory.removeWhere((Ghost g, _) => !activeSet.contains(g));
+  void _updateGhostThreats(Vector2 pacPos, List<SolverGhost> dangerGhosts) {
+    final double bw = _adapter.blockWidth;
+    final Set<Object> activeSet = dangerGhosts
+        .map((SolverGhost g) => g.id)
+        .toSet();
+    _ghostRiskHistory.removeWhere((Object id, _) => !activeSet.contains(id));
 
     final List<_GhostThreat> ranked = <_GhostThreat>[];
 
-    for (final Ghost g in dangerGhosts) {
+    for (final SolverGhost g in dangerGhosts) {
       final double dx = _wrappedDxBlocks(pacPos.x, g.position.x, bw);
       final double dy = (g.position.y - pacPos.y) / bw;
       final double distBlocks = sqrt(dx * dx + dy * dy);
       double closing = 0.0;
       if (distBlocks > 1e-4) {
-        final Vector2? gv = _ghostVelBlocks[g];
+        final Vector2? gv = _ghostVelBlocks[g.id];
         final double relVx = (gv?.x ?? 0.0) - _pacVelBlocks.x;
         final double relVy = (gv?.y ?? 0.0) - _pacVelBlocks.y;
         // Positive when ghost and Pacman are closing distance toward each other.
@@ -36,7 +38,7 @@ extension _MazeSolverLogging on MazeSolver {
       );
 
       final Queue<(double, int)> hist = _ghostRiskHistory.putIfAbsent(
-        g,
+        g.id,
         Queue<(double, int)>.new,
       )..addLast((_elapsedSec, riskPct));
       while (hist.isNotEmpty &&
@@ -88,12 +90,12 @@ extension _MazeSolverLogging on MazeSolver {
   /// Categorises a death at the exact collision frame as `ACCIDENT`,
   /// `CORNERED`, or `TRAPPED` by comparing the killer ghost's risk history
   /// against Pacman's available escape flexibility.
-  String _buildDeathAnalysis(Vector2 pacPos, List<Ghost> dangerGhosts) {
+  String _buildDeathAnalysis(Vector2 pacPos, List<SolverGhost> dangerGhosts) {
     if (dangerGhosts.isEmpty) return '';
-    Ghost? killer;
+    SolverGhost? killer;
     double bestDist = double.infinity;
-    final double bw = maze.dimensions.blockWidth;
-    for (final Ghost g in dangerGhosts) {
+    final double bw = _adapter.blockWidth;
+    for (final SolverGhost g in dangerGhosts) {
       final double d = _wrappedDistBlocks(pacPos, g.position, bw);
       if (d < bestDist) {
         bestDist = d;
@@ -106,7 +108,7 @@ extension _MazeSolverLogging on MazeSolver {
     int killerRisk = 100;
     int prev1sRisk = 0;
     double highRiskSec = 0.0;
-    final Queue<(double, int)>? hist = _ghostRiskHistory[killer];
+    final Queue<(double, int)>? hist = _ghostRiskHistory[killer.id];
     if (hist != null && hist.isNotEmpty) {
       killerRisk = hist.last.$2;
       prev1sRisk = hist.first.$2;
@@ -156,14 +158,14 @@ extension _MazeSolverLogging on MazeSolver {
   }
 
   String _formatAllGhosts(
-    List<Ghost> dangerGhosts,
+    List<SolverGhost> dangerGhosts,
     List<List<int>> pacBfsDist,
   ) {
     if (dangerGhosts.isEmpty) {
       return '-';
     }
     final List<({int x, int y, int d})> entries = <({int x, int y, int d})>[];
-    for (final Ghost g in dangerGhosts) {
+    for (final SolverGhost g in dangerGhosts) {
       final (int gr, int gc) = _worldToCell(g.position);
       final (int pr, int pc) = _nearestPassable(gr, gc);
       final int d = pacBfsDist[pr][pc];
@@ -186,9 +188,9 @@ extension _MazeSolverLogging on MazeSolver {
     required String ghostsStr,
     String deathAnalysis = '',
   }) {
-    final double t = game.session.stopwatchMilliSeconds / 1000.0;
-    final int rem = world.pellets.pelletsRemainingNotifier.value;
-    final int d = game.session.numberOfDeathsNotifier.value;
+    final double t = _adapter.stopwatchSec;
+    final int rem = _adapter.pelletsRemaining;
+    final int d = _adapter.deaths;
     final (int pr, int pc) = _worldToCell(pacPos);
     final String wpStr = _lastWaypointCell == null
         ? '-'
@@ -239,16 +241,12 @@ extension _MazeSolverLogging on MazeSolver {
         ? '(s=${_lastSeekMinSep.toStringAsFixed(1)},gSt=$_lastGhostSteps'
               '${_evadeCommitRemaining > 0 ? ',cmt=${_evadeCommitRemaining.toStringAsFixed(2)}s' : ''})'
         : '(gSt=$_lastGhostSteps)';
-    final int scaredCount = world.ghosts.ghostList
-        .where(
-          (Ghost g) =>
-              g.current == CharacterState.scared ||
-              g.current == CharacterState.scaredIsh,
-        )
+    final int scaredCount = _adapter.ghosts
+        .where((SolverGhost g) => g.isScared)
         .length;
     final String scaredPart = scaredCount > 0 ? ' sc=$scaredCount' : '';
-    debugPrint(
-      '[SLV $tag L${game.level.number} t=${t.toStringAsFixed(1)}s] '
+    _adapter.logLine(
+      '[SLV $tag L${_adapter.levelNumber} t=${t.toStringAsFixed(1)}s] '
       'rem=$rem/$_initialPellets d=$d '
       'p=($pc,$pr) wp=$wpStr tgt=$tgtStr ph=$_lastMacroPhase strat=$_lastStrategyTag '
       'q=Q$_lastPacQuad($_lastPacQuadRem) trn=$trnStr '

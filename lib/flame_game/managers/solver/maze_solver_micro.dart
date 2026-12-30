@@ -6,15 +6,15 @@ extension _MazeSolverMicro on MazeSolver {
   /// Short-horizon shared-gravity forward simulation that decides between
   /// SWEEP (follow [seekAngle]) and REPOSITION (evade / herd ghosts below).
   double _chooseMicroAngle({
-    required Pacman pac,
+    required SolverPacman pac,
     required (int, int) waypoint,
     required double seekAngle,
     required bool isSuper,
     required int gSteps,
     required double dt,
-    required List<Ghost> dangerGhosts,
+    required List<SolverGhost> dangerGhosts,
   }) {
-    final double bw = maze.dimensions.blockWidth;
+    final double bw = _adapter.blockWidth;
     _lastSeekAngle = seekAngle;
 
     // Collect closest landed/active ghosts within simulation range.
@@ -42,17 +42,20 @@ extension _MazeSolverMicro on MazeSolver {
             double landInSec,
           })
         >[];
-    final List<(Ghost, double)> nearby = <(Ghost, double)>[];
-    for (final Ghost g in dangerGhosts) {
+    final List<(SolverGhost, double)> nearby = <(SolverGhost, double)>[];
+    for (final SolverGhost g in dangerGhosts) {
       final double dBlocks = _wrappedDistBlocks(pac.position, g.position, bw);
       if (dBlocks <= MazeSolver._simGhostRangeBlocks) {
         nearby.add((g, dBlocks));
       }
     }
-    nearby.sort(((Ghost, double) a, (Ghost, double) b) => a.$2.compareTo(b.$2));
-    for (final (Ghost g, _) in nearby.take(MazeSolver._simMaxGhosts)) {
+    nearby.sort(
+      ((SolverGhost, double) a, (SolverGhost, double) b) =>
+          a.$2.compareTo(b.$2),
+    );
+    for (final (SolverGhost g, _) in nearby.take(MazeSolver._simMaxGhosts)) {
       final (double gr, double gc) = _worldToGridFloat(g.position);
-      final Vector2? gv = _ghostVelBlocks[g];
+      final Vector2? gv = _ghostVelBlocks[g.id];
       simGhosts.add((
         r: gr,
         c: gc,
@@ -82,10 +85,10 @@ extension _MazeSolverMicro on MazeSolver {
 
     // On non-homing spawner levels, always avoid the exact fixed ghost spawn
     // point (even in the final 6 pellets, never roll directly over it).
-    final int remPelletsMicro = world.pellets.children.length;
+    final int remPelletsMicro = _adapter.pelletsRemaining;
     final (double, double)? spawnPointHazard =
-        (game.level.multipleSpawningGhosts && !game.level.homingGhosts)
-        ? _worldToGridFloat(maze.dimensions.ghostStart)
+        (_adapter.multipleSpawningGhosts && !_adapter.homingGhosts)
+        ? _worldToGridFloat(_adapter.ghostStart)
         : null;
 
     // Bulletproof Cage-Pocket State Machine (fixed-spawner levels):
@@ -107,7 +110,7 @@ extension _MazeSolverMicro on MazeSolver {
         final int spRi = spR.round();
         final int spCi = spC.round();
         bool hasSidePellet = false;
-        for (final Pellet pel in world.pellets.children.whereType<Pellet>()) {
+        for (final SolverPellet pel in _adapter.pellets) {
           final (int r, int c) = _worldToCell(pel.position);
           if (r >= spRi - 4 && r <= spRi - 1) {
             if (inLeftPocket && c >= spCi - 5 && c <= spCi - 2) {
@@ -258,9 +261,9 @@ extension _MazeSolverMicro on MazeSolver {
 
     final double simGrav = _simGravityBlocks;
     final bool homingDrainDown =
-        game.level.homingGhosts && _lastMacroPhase != 'bot' && pacR0 <= 11.0;
+        _adapter.homingGhosts && _lastMacroPhase != 'bot' && pacR0 <= 11.0;
     final bool homingDrainUp =
-        game.level.homingGhosts && _lastMacroPhase == 'bot' && pacR0 >= 17.5;
+        _adapter.homingGhosts && _lastMacroPhase == 'bot' && pacR0 >= 17.5;
     final bool homingCanFunnel = homingDrainDown || homingDrainUp;
     bool spawningNearPac = false;
     for (final ({
@@ -621,7 +624,7 @@ extension _MazeSolverMicro on MazeSolver {
       // once the top half is 100% clean, reward holding gravity UP (unitGy <
       // -0.25) so ghosts stay trapped in the empty top half (rows 0..10).
       if (_lastMacroPhase == 'bot' &&
-          game.level.multipleSpawningGhosts &&
+          _adapter.multipleSpawningGhosts &&
           nG > 0 &&
           belowWeight > 0 &&
           unitGy < -0.25) {
@@ -704,7 +707,7 @@ extension _MazeSolverMicro on MazeSolver {
                   (pacC0 - spawnPointHazard.$2).abs()) <=
               7.0;
       bool tacticalLCorner = false;
-      if (!game.level.homingGhosts &&
+      if (!_adapter.homingGhosts &&
           !nearFixedSpawner &&
           pacLCornerSteps >= 3 &&
           minSep >= 3.0 &&
@@ -728,7 +731,7 @@ extension _MazeSolverMicro on MazeSolver {
             score += 18.0;
           }
         }
-      } else if (game.level.homingGhosts &&
+      } else if (_adapter.homingGhosts &&
           homingCanFunnel &&
           !spawningNearPac &&
           _funnelCooldownSec <= 0 &&
@@ -741,10 +744,10 @@ extension _MazeSolverMicro on MazeSolver {
       }
 
       if (!tacticalLCorner) {
-        final double blockPenalty = game.level.homingGhosts ? 45.0 : 25.0;
+        final double blockPenalty = _adapter.homingGhosts ? 45.0 : 25.0;
         score -= pacBlockedSteps * blockPenalty;
         if (pacBlockedSteps >= MazeSolver._simSteps - 1) {
-          score -= game.level.homingGhosts ? 140.0 : 80.0;
+          score -= _adapter.homingGhosts ? 140.0 : 80.0;
         }
         // Stall-breaker: if Pacman is already nearly stationary, strongly
         // penalize angles that keep it pinned against a wall.
@@ -774,7 +777,7 @@ extension _MazeSolverMicro on MazeSolver {
       // cell over the 0.9s rollout guarantees the next homing ghost spawns
       // right on top of Pacman. Waived briefly during a verified corner funnel
       // (strictly capped by `_funnelPauseSec < 0.35`).
-      if (game.level.homingGhosts && !tacticalLCorner) {
+      if (_adapter.homingGhosts && !tacticalLCorner) {
         final double dispR = pr - pacR0;
         final double dispC = _wrappedDc(pc - pacC0);
         final double netDisp = sqrt(dispR * dispR + dispC * dispC);
@@ -789,7 +792,7 @@ extension _MazeSolverMicro on MazeSolver {
       // On homing levels allow brisker open-corridor flow (11.5) to outrun
       // trailing spawns while still strictly braking for ghosts ahead.
       final double endSpd = sqrt(pvx * pvx + pvy * pvy);
-      final double crowdedSpdCap = game.level.homingGhosts ? 9.5 : 8.5;
+      final double crowdedSpdCap = _adapter.homingGhosts ? 9.5 : 8.5;
       if (dangerGhosts.length >= 10 && endSpd > crowdedSpdCap) {
         score -= (endSpd - crowdedSpdCap) * 18.0;
       }
@@ -903,7 +906,7 @@ extension _MazeSolverMicro on MazeSolver {
         _lastGhostSteps = gSteps;
         _lastSeekMinSep = r.minSep;
         _lastNextBelowPct = (r.nextSeekBelowRatio * 100).round();
-        final int remCount = world.pellets.children.length;
+        final int remCount = _adapter.pelletsRemaining;
         final bool finalFinish = remCount <= 3;
         final bool endgame = remCount <= 10;
         final bool currentlyRepositioning = _mode == _SolverMode.reposition;
@@ -925,7 +928,7 @@ extension _MazeSolverMicro on MazeSolver {
           final bool ghostsAboveDanger =
               !endgame &&
               !hungry &&
-              !game.level.homingGhosts &&
+              !_adapter.homingGhosts &&
               _sweepElapsed >= MazeSolver._minSweepBeforeAboveTriggerSec &&
               gSteps <= 6 &&
               r.combinedBelowRatio < 0.5 &&
@@ -936,7 +939,7 @@ extension _MazeSolverMicro on MazeSolver {
           final bool flushNeeded =
               !endgame &&
               !hungry &&
-              !game.level.homingGhosts &&
+              !_adapter.homingGhosts &&
               dangerGhosts.length >= 12 &&
               _sweepElapsed >= 1.5 &&
               gSteps <= 7 &&
@@ -982,7 +985,7 @@ extension _MazeSolverMicro on MazeSolver {
               r.minSep >= 3.8 && gSteps >= 5 && r.combinedBelowRatio >= 0.55;
           // Exit REPOSITION swiftly on homing levels (and when hungry) so
           // Pacman never lingers while homing ghosts spawn on its tail.
-          final double maxRepoSec = game.level.homingGhosts
+          final double maxRepoSec = _adapter.homingGhosts
               ? (hungry ? 0.35 : 0.50)
               : (hungry ? 0.7 : MazeSolver._maxRepositionSec);
           final bool timedOutSafely =
@@ -1096,7 +1099,7 @@ extension _MazeSolverMicro on MazeSolver {
       }
     }
 
-    if (game.level.homingGhosts && bestTacticalLCorner) {
+    if (_adapter.homingGhosts && bestTacticalLCorner) {
       _funnelPauseSec += dt;
       _lastFunnelPos.setFrom(pac.position);
       if (_funnelPauseSec >= 0.35) {

@@ -10,6 +10,20 @@ class MazeLayout {
   /// Creates a [MazeLayout] directly from a decoded tile grid (e.g. for tests).
   MazeLayout.fromGrid(List<List<Tile>> grid) : _layout = grid;
 
+  /// Creates a [MazeLayout] from single-character encoded row strings.
+  factory MazeLayout.fromEncoded(List<String> encoded) {
+    final List<List<Tile>> grid = encoded
+        .map(
+          (String row) => List<Tile>.generate(
+            row.length,
+            (int i) => Tile.fromCode(row[i]),
+            growable: false,
+          ),
+        )
+        .toList(growable: false);
+    return MazeLayout.fromGrid(grid);
+  }
+
   late final List<List<Tile>> _layout;
 
   static const int _bufferColumns = 2;

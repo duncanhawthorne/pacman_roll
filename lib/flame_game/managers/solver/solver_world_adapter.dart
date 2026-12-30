@@ -51,6 +51,8 @@ abstract interface class SolverWorldAdapter {
   bool get isWonOrLost;
   bool get winState;
   int get deaths;
+  double get stopwatchSec;
+  int get pelletsRemaining;
 
   SolverPacman? get pacman;
   List<SolverGhost> get ghosts;

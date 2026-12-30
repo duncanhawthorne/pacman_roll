@@ -5,13 +5,13 @@ extension _MazeSolverBlocks on MazeSolver {
   /// Updates `_lockedBlockCells` (primary) and `_secondaryBlockCells`
   /// (secondary) with non-backtracking sweep routes of safe pellets.
   void _updatePlannedBlocks({
-    required Pacman pac,
+    required SolverPacman pac,
     required (int, int) pacCell,
-    required List<Pellet> pellets,
-    required Map<(int, int), Pellet> pelletByCell,
+    required List<SolverPellet> pellets,
+    required Map<(int, int), SolverPellet> pelletByCell,
     required ({List<List<int>> dist, List<List<(int, int)?>> parent}) bfs,
     required List<List<int>> ghostDist,
-    required List<Ghost> activeGhosts,
+    required List<SolverGhost> activeGhosts,
     required double ghostCenterX,
     required double ghostCenterY,
     required double curGx,
@@ -63,12 +63,13 @@ extension _MazeSolverBlocks on MazeSolver {
         : (pellets.length >= 50 ? 4 : min(3, pellets.length));
     final Set<(int, int)> prevPrimarySet = _lockedBlockCells.toSet();
     final List<(double, double)> ghostGridPos = <(double, double)>[
-      for (final Ghost g in activeGhosts) _worldToGridFloat(g.position),
+      for (final SolverGhost g in activeGhosts) _worldToGridFloat(g.position),
     ];
     final List<(double, List<(int, int)>)> candidates =
         <(double, List<(int, int)>)>[];
 
-    for (final MapEntry<(int, int), Pellet> entry in pelletByCell.entries) {
+    for (final MapEntry<(int, int), SolverPellet> entry
+        in pelletByCell.entries) {
       final (int, int) seed = entry.key;
       final int seedDist = bfs.dist[seed.$1][seed.$2];
       final bool inTargetHalf =
@@ -219,7 +220,7 @@ extension _MazeSolverBlocks on MazeSolver {
         if (speed > 1.5) {
           flowBonus +=
               (fux * vxNorm + fuy * vyNorm) *
-              (game.level.homingGhosts ? 9.0 : 6.0);
+              (_adapter.homingGhosts ? 9.0 : 6.0);
         }
         flowBonus += (fux * curGx + fuy * curGy) * 4.5;
       }
