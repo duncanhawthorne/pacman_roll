@@ -14,6 +14,7 @@ import '../audio/sounds.dart';
 import '../level_selection/levels.dart';
 import '../player_progress/player_progress.dart';
 import '../style/palette.dart';
+import '../utils/helper.dart';
 import '../utils/src/workarounds.dart';
 import 'custom_world.dart';
 import 'game_screen.dart';
