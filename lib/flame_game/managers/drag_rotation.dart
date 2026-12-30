@@ -11,6 +11,7 @@ import '../custom_game.dart';
 import '../custom_world.dart';
 import '../effects/remove_effects.dart';
 import '../effects/rotate_effect.dart';
+import 'maze_solver.dart';
 import 'playback.dart';
 
 /// Manages the rotation of the maze based on user drag input.
@@ -133,7 +134,7 @@ class DragRotation extends BaseComponent with HasGameRef<CustomGame> {
 
   static const bool _reversedRotation = false;
 
-  static const bool _kRotatingCamera = !kDebugMode || true;
+  static const bool _kRotatingCamera = !kDebugMode || !MazeSolver.enabled;
 
   /// Gets the current camera (maze) angle.
   double get _cameraAngle =>
