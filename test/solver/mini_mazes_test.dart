@@ -24,6 +24,7 @@ void _expectAtLeastWins({
   double totalSec = 0;
   int totalDeaths = 0;
   final List<int> failedSeeds = <int>[];
+  HeadlessSimResult? firstFailure;
   for (final int seed in seeds) {
     final HeadlessWorld world = buildWorld(seed);
     final HeadlessSimResult res = runHeadlessSimulation(world);
@@ -34,6 +35,7 @@ void _expectAtLeastWins({
       wins++;
     } else {
       failedSeeds.add(res.seed);
+      firstFailure ??= res;
     }
   }
   final int runCount = seeds.length;
@@ -48,6 +50,16 @@ void _expectAtLeastWins({
     '[$name] $wins/$runCount passed ($seedsStr, avgTime=${avgSec}s, '
     'deaths=$totalDeaths$failStr)',
   );
+  if (wins < requiredWins && firstFailure != null) {
+    // ignore: avoid_print
+    print(
+      '--- [$name FAILED seed=${firstFailure.seed} '
+      'rem=${firstFailure.remainingPellets} d=${firstFailure.deaths} '
+      't=${firstFailure.elapsedSec.toStringAsFixed(1)}s] ---\n'
+      '${firstFailure.logs.join('\n')}\n'
+      '--- [END $name seed=${firstFailure.seed}] ---',
+    );
+  }
   expect(
     wins,
     greaterThanOrEqualTo(requiredWins),

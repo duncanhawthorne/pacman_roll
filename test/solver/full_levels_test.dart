@@ -26,6 +26,7 @@ void main() {
         int totalRem = 0;
         double totalSec = 0;
         final List<int> failedSeeds = <int>[];
+        HeadlessSimResult? firstFailure;
 
         for (final int seed in seeds) {
           final HeadlessWorld world = HeadlessWorld(
@@ -40,6 +41,7 @@ void main() {
             wins++;
           } else {
             failedSeeds.add(res.seed);
+            firstFailure ??= res;
           }
           totalDeaths += res.deaths;
           totalRem += res.remainingPellets;
@@ -62,6 +64,16 @@ void main() {
         );
 
         final int minWins = forcedSeed != null ? 1 : (levelNum <= 6 ? 9 : 5);
+        if (wins < minWins && firstFailure != null) {
+          // ignore: avoid_print
+          print(
+            '--- [L$levelNum FAILED seed=${firstFailure.seed} '
+            'rem=${firstFailure.remainingPellets} d=${firstFailure.deaths} '
+            't=${firstFailure.elapsedSec.toStringAsFixed(1)}s] ---\n'
+            '${firstFailure.logs.join('\n')}\n'
+            '--- [END L$levelNum seed=${firstFailure.seed}] ---',
+          );
+        }
         expect(
           wins,
           greaterThanOrEqualTo(minWins),

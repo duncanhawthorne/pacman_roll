@@ -82,6 +82,7 @@ class HeadlessWorld implements SolverWorldAdapter {
   late final Body _pacBody;
   final List<_SimGhost> _ghosts = <_SimGhost>[];
   final List<_SimPellet> _pellets = <_SimPellet>[];
+  final List<String> logs = <String>[];
 
   double _angle = 0;
   double elapsedSec = 0;
@@ -247,7 +248,9 @@ class HeadlessWorld implements SolverWorldAdapter {
   }
 
   @override
-  void logLine(String message) {}
+  void logLine(String message) {
+    logs.add(message);
+  }
 
   void _resetGhosts() {
     for (final _SimGhost g in _ghosts) {
@@ -413,6 +416,7 @@ typedef HeadlessSimResult = ({
   int remainingPellets,
   double elapsedSec,
   int funnels,
+  List<String> logs,
 });
 
 HeadlessSimResult runHeadlessSimulation(HeadlessWorld world) {
@@ -430,6 +434,7 @@ HeadlessSimResult runHeadlessSimulation(HeadlessWorld world) {
       remainingPellets: world.remainingPellets,
       elapsedSec: world.elapsedSec,
       funnels: solver.funnelTriggers,
+      logs: List<String>.unmodifiable(world.logs),
     );
   } finally {
     world.dispose();
