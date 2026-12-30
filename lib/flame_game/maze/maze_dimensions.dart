@@ -6,18 +6,23 @@ import '../components/physics_ball.dart';
 import '../custom_game.dart';
 import 'maze_layout.dart';
 import 'maze_tiles.dart';
+import 'mini_test_mazes.dart';
 
 /// Calculates and stores spatial dimensions and key positions for the maze.
 class MazeDimensions {
-  MazeDimensions({required MazeLayout layout}) : _layout = layout;
+  MazeDimensions({required MazeLayout layout, this.mazeId}) : _layout = layout;
 
   final MazeLayout _layout;
+  final int? mazeId;
+
+  MiniTestMaze? get _miniMaze =>
+      mazeId == null ? null : miniTestMazeById(mazeId!);
 
   /// Starting position for ghosts.
   late final Vector2 ghostStart = _vectorOfMazeTile(Tile.ghostStart);
 
   /// Starting position for Pacman.
-  late final Vector2 pacmanStart = _vectorOfMazeTile(Tile.pacmanStart);
+  late final Vector2 pacmanStart = _computePacmanStart();
 
   late final Vector2 _cage = _vectorOfMazeTile(Tile.cage);
 
@@ -76,14 +81,52 @@ class MazeDimensions {
     );
   }
 
+  Vector2 _computePacmanStart() {
+    final (int, int)? custom = _miniMaze?.customPacmanCell;
+    if (custom != null) {
+      return locationOfIJ(
+        custom.$1,
+        custom.$2,
+        ioffset: 0.5,
+        joffset: 0.5,
+        output: Vector2.zero(),
+      );
+    }
+    return _vectorOfMazeTile(Tile.pacmanStart);
+  }
+
   Vector2 _vectorOfMazeTile(Tile tile, {Vector2? output}) {
     final Vector2 out = output ?? Vector2.zero();
-    final (int i, int j) = _layout.ijOfMazeTile(tile);
-    return locationOfIJ(i, j, ioffset: 0.5, output: out);
+    try {
+      final (int i, int j) = _layout.ijOfMazeTile(tile);
+      return locationOfIJ(i, j, ioffset: 0.5, output: out);
+    } on Object {
+      return locationOfIJ(
+        _layout.length ~/ 2,
+        _layout.lengthH ~/ 2,
+        ioffset: 0.5,
+        output: out,
+      );
+    }
   }
 
   /// Returns the starting position for a ghost based on its ID.
   Vector2 ghostStartForId(int idNum) {
+    final List<(int, int)>? customGhosts = _miniMaze?.customGhostCells;
+    if (customGhosts != null && customGhosts.isNotEmpty) {
+      final int idx = customGhosts.length == 1
+          ? 0
+          : (idNum == 0 ? 0 : (idNum == 2 ? 1 : idNum % customGhosts.length));
+      final (int r, int c) =
+          customGhosts[idx.clamp(0, customGhosts.length - 1)];
+      return locationOfIJ(
+        r,
+        c,
+        ioffset: 0.5,
+        joffset: 0.5,
+        output: Vector2.zero(),
+      );
+    }
     return _ghostStartForIdMap[idNum % 3]!;
   }
 

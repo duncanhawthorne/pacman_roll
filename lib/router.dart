@@ -3,6 +3,7 @@ import 'package:go_router/go_router.dart';
 
 import 'flame_game/game_screen.dart';
 import 'flame_game/maze/maze.dart';
+import 'flame_game/maze/mini_test_mazes.dart';
 import 'level_selection/levels.dart';
 
 /// The router describes the game's navigational hierarchy, from the main
@@ -29,11 +30,18 @@ final GoRouter router = GoRouter(
           state.uri.queryParameters[levelUrlKey],
         );
         int mazeId = _parseMazeId(state.uri.queryParameters[mazeUrlKey]);
-        if (level.isTutorial && !isTutorialMaze(mazeId)) {
-          mazeId = Maze.tutorialMazeId;
-        }
-        if (!level.isTutorial && isTutorialMaze(mazeId)) {
-          mazeId = Maze.defaultMazeId;
+        if (isMiniTestMazeId(level.number)) {
+          mazeId = level.number;
+        } else {
+          if (isMiniTestMazeId(mazeId)) {
+            mazeId = Maze.defaultMazeId;
+          }
+          if (level.isTutorial && !isTutorialMaze(mazeId)) {
+            mazeId = Maze.tutorialMazeId;
+          }
+          if (!level.isTutorial && isTutorialMaze(mazeId)) {
+            mazeId = Maze.defaultMazeId;
+          }
         }
         return GameScreen(level: level, mazeId: mazeId);
       },

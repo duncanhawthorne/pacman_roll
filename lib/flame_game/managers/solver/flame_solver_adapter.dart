@@ -9,6 +9,7 @@ import '../../components/super_pellet.dart';
 import '../../custom_game.dart';
 import '../../custom_world.dart';
 import '../../maze/maze.dart';
+import '../../maze/mini_test_mazes.dart';
 import 'solver_world_adapter.dart';
 
 /// Adapts the live Flame [CustomGame] / [CustomWorld] to the shared pure-Dart
@@ -67,7 +68,7 @@ class FlameSolverAdapter implements SolverWorldAdapter {
   bool get multipleSpawningGhosts => game.level.multipleSpawningGhosts;
 
   @override
-  bool get useScriptedOpening => true;
+  bool get useScriptedOpening => !isMiniTestMazeId(maze.mazeId);
 
   @override
   bool get isLive => game.isLive && game.playState == PlayState.gaming;

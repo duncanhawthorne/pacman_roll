@@ -1,10 +1,15 @@
 import 'maze.dart';
 import 'maze_tiles.dart';
+import 'mini_test_mazes.dart';
 
 /// Provides the raw encoded layout data for different maze configurations.
 class MazeData {
   /// Returns the tile layout for a specific maze ID.
   static List<List<Tile>> getLayout(int id, {required bool raceMode}) {
+    final MiniTestMaze? mini = miniTestMazeById(id);
+    if (mini != null) {
+      return _decode(mini.encoded);
+    }
     return switch (id) {
       Maze.tutorialMazeId => _tutorial,
       Maze.defaultMazeId => raceMode ? _raceTrack : _p1,

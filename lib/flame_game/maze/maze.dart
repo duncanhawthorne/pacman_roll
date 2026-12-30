@@ -3,6 +3,7 @@ import 'maze_dimensions.dart';
 import 'maze_item_factory.dart';
 import 'maze_layout.dart';
 import 'maze_physics_factory.dart';
+import 'mini_test_mazes.dart';
 
 /// Mapping of maze IDs to their display names.
 final Map<int, String> mazeNames = <int, String>{
@@ -10,6 +11,7 @@ final Map<int, String> mazeNames = <int, String>{
   0: "A",
   1: "B",
   2: "C",
+  for (final MiniTestMaze m in miniTestMazes) m.id: m.shortLabel,
 };
 
 /// Singleton class that manages the current maze configuration, including its
@@ -63,7 +65,7 @@ class Maze {
 
       _layout = MazeLayout(_mazeId, raceMode: enableRotationRaceMode);
 
-      dimensions = MazeDimensions(layout: _layout);
+      dimensions = MazeDimensions(layout: _layout, mazeId: _mazeId);
       physicsFactory = MazePhysicsFactory(
         layout: _layout,
         dimensions: dimensions,

@@ -1,4 +1,5 @@
 import '../flame_game/custom_game.dart';
+import '../flame_game/maze/mini_test_mazes.dart';
 
 /// Manages the configuration of different game levels.
 class Levels {
@@ -24,6 +25,25 @@ class Levels {
 
   /// Returns the [GameLevel] configuration for a specific level number.
   GameLevel getLevel(int levelNum) {
+    final MiniTestMaze? mini = miniTestMazeById(levelNum);
+    if (mini != null) {
+      final GameLevel base = getLevel(mini.baseLevelNum);
+      return (
+        number: mini.id,
+        maxAllowedDeaths: mini.maxAllowedDeaths,
+        superPelletsEnabled: false,
+        multipleSpawningGhosts: mini.multipleSpawningGhosts,
+        ghostSpawnTimerLength: mini.ghostSpawnTimerLength,
+        homingGhosts: mini.homingGhosts,
+        isTutorial: false,
+        levelSpeed: base.levelSpeed,
+        ghostScaredTimeFactor: base.ghostScaredTimeFactor,
+        spinSpeedFactor: base.spinSpeedFactor,
+        numStartingGhosts: mini.numStartingGhosts,
+        levelString: mini.shortLabel,
+        infLives: false,
+      );
+    }
     final GameLevel result = (
       number: levelNum,
       maxAllowedDeaths: 3,

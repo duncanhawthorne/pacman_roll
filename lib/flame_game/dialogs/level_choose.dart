@@ -10,7 +10,9 @@ import '../../style/palette.dart';
 import '../../utils/constants.dart';
 import '../custom_game.dart';
 import '../game_screen.dart';
+import '../managers/maze_solver.dart';
 import '../maze/maze.dart';
+import '../maze/mini_test_mazes.dart';
 
 /// This dialog is shown before starting the game.
 
@@ -85,13 +87,48 @@ Widget levelSelectorReal(BuildContext context, CustomGame game) {
   return bodyWidget(
     child: Column(
       spacing: 8,
-      children: List<Widget>.generate(
-        maxLevelToShowCache ~/ _cols + 1 + _negativeRows,
-        (int rowIndex) =>
-            levelSelectorRow(context, game, maxLevelToShowCache, rowIndex),
-      ),
+      children: <Widget>[
+        ...List<Widget>.generate(
+          maxLevelToShowCache ~/ _cols + 1 + _negativeRows,
+          (int rowIndex) =>
+              levelSelectorRow(context, game, maxLevelToShowCache, rowIndex),
+        ),
+        if (MazeSolver.enabled) ..._miniTestMazeRows(context, game),
+      ],
     ),
   );
+}
+
+List<Widget> _miniTestMazeRows(BuildContext context, CustomGame game) {
+  const int perRow = 4;
+  final List<Widget> rows = <Widget>[];
+  for (int start = 0; start < miniTestMazes.length; start += perRow) {
+    final Iterable<MiniTestMaze> slice = miniTestMazes.skip(start).take(perRow);
+    rows.add(
+      Row(
+        spacing: 4,
+        children: slice
+            .map(
+              (MiniTestMaze m) => TextButton(
+                style: game.level.number == m.id
+                    ? buttonStyle(small: true)
+                    : buttonStyle(
+                        small: true,
+                        borderColor: Palette.transp.color,
+                      ),
+                onPressed: () {
+                  context.go(
+                    '/?$levelUrlKey=${m.id}&$mazeUrlKey=${m.shortLabel}',
+                  );
+                },
+                child: Text(m.shortLabel, style: textStyleBody),
+              ),
+            )
+            .toList(growable: false),
+      ),
+    );
+  }
+  return rows;
 }
 
 Widget levelSelectorRow(
@@ -130,7 +167,8 @@ Widget levelButtonSingle(BuildContext context, CustomGame game, int levelNum) {
     return const SizedBox.shrink();
   }
   final GameLevel level = levels.getLevel(levelNum);
-  final int fixedMazeId = !level.isTutorial && maze.isTutorial
+  final int fixedMazeId =
+      !level.isTutorial && (maze.isTutorial || isMiniTestMazeId(maze.mazeId))
       ? Maze.defaultMazeId
       : level.isTutorial && !maze.isTutorial
       ? Maze.tutorialMazeId
