@@ -310,7 +310,7 @@ extension _MazeSolverBlocks on MazeSolver {
           phaseBonusForCell(seed) -
           trailHeatPenalty -
           trainPenalty +
-          (overlapsPrev ? 6.0 : 0.0);
+          (overlapsPrev ? (seedDist <= 8 ? 14.0 : 6.0) : 0.0);
       candidates.add((blockScore, routePellets));
     }
 

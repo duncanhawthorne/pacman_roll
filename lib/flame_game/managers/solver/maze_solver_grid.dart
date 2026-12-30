@@ -18,6 +18,11 @@ extension _MazeSolverGrid on MazeSolver {
             !_adapter.wallAt(i + 1, j + 1);
       }),
     );
+    _portalRow = List<bool>.generate(
+      _rows,
+      (int i) => _passable[i][0] && _passable[i][_cols - 1],
+    );
+    _hasPortal = _portalRow.any((bool p) => p);
     _cellDegree = List<List<int>>.generate(
       _rows,
       (int i) => List<int>.generate(_cols, (int j) {
@@ -278,9 +283,28 @@ extension _MazeSolverGrid on MazeSolver {
     return totalWeight > 0 ? belowWeight / totalWeight : 1.0;
   }
 
-  /// Wraps a horizontal grid delta `dc` across the left/right portal tunnel.
+  /// Returns true if grid row [r] (or an immediately adjacent row) is a
+  /// horizontal portal tunnel.
+  bool _isPortalRow(double r) {
+    if (!_hasPortal || _portalRow.isEmpty) return false;
+    final int ri = r.round().clamp(0, _rows - 1);
+    return _portalRow[ri];
+  }
+
+  /// Wraps a horizontal grid delta `dc` across the left/right portal tunnel
+  /// when the current maze actually has a horizontal portal.
   double _wrappedDc(double dc) {
-    if (dc.abs() > _cols * 0.5) {
+    if (_hasPortal && dc.abs() > _cols * 0.5) {
+      return dc - dc.sign * _cols;
+    }
+    return dc;
+  }
+
+  /// Wraps a horizontal grid delta `dc` only when both [r1] and [r2] lie on a
+  /// portal row, so entities on walled rows never see phantom wrap-around
+  /// proximity across solid outer walls.
+  double _wrappedDcAt(double dc, double r1, double r2) {
+    if (_isPortalRow(r1) && _isPortalRow(r2) && dc.abs() > _cols * 0.5) {
       return dc - dc.sign * _cols;
     }
     return dc;

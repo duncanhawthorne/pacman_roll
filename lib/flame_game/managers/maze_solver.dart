@@ -105,6 +105,8 @@ class MazeSolver extends BaseComponent
   int _cachedMazeId = -999;
   int _rows = 0;
   int _cols = 0;
+  bool _hasPortal = false;
+  List<bool> _portalRow = <bool>[];
   List<List<bool>> _passable = <List<bool>>[];
   List<List<int>> _cellDegree = <List<int>>[];
   List<List<int>> _downDrop = <List<int>>[];

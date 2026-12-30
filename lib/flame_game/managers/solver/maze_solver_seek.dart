@@ -93,8 +93,8 @@ extension _MazeSolverSeek on MazeSolver {
       }
     }
     double cruiseLimit = _lastMacroPhase == 'end'
-        ? 6.5
-        : (earlySprint ? 18.0 : (_adapter.homingGhosts ? 10.5 : 9.0));
+        ? 8.5
+        : (earlySprint ? 18.0 : (_adapter.homingGhosts ? 10.5 : 9.5));
     final int activeGhostCount = _dangerousGhosts().length;
     if (activeGhostCount >= 10) {
       final double crowdedStraight = _adapter.homingGhosts ? 9.0 : 7.8;
@@ -146,8 +146,12 @@ extension _MazeSolverSeek on MazeSolver {
       final double nly = cos(nextLegAngle);
       if (stepsToTurn <= 2 || (vDotU > 8.0 && stepsToTurn <= 3)) {
         // Blend forward press into the 90-degree wall with perpendicular pull
-        // into the next leg; shift weight more to `nextLegAngle` at 1 step out.
-        final double nextBias = stepsToTurn <= 1 ? 0.72 : 0.45;
+        // into the next leg; keep bias gentle when moving slowly so side-wall
+        // friction never pins Pacman 1 cell before the corner.
+        final double fastBias = stepsToTurn <= 1 ? 0.65 : 0.42;
+        final double nextBias = vDotU < 2.0
+            ? 0.22
+            : (vDotU < 4.0 ? 0.42 : fastBias);
         steerX = ux * (1.0 - nextBias) + nlx * nextBias;
         steerY = uy * (1.0 - nextBias) + nly * nextBias;
         seekReason = 'wallStop';
@@ -165,27 +169,36 @@ extension _MazeSolverSeek on MazeSolver {
       final double leadDist = vDotU > 0
           ? vDotU * 0.45 + (vDotU * vDotU) / 22.0
           : 0.0;
-      final double turnSpeedThresh = earlySprint ? 4.0 : 3.2;
+      final double turnSpeedThresh = stepsToTurn <= 1
+          ? 1.2
+          : (stepsToTurn == 2 ? 2.2 : (earlySprint ? 2.8 : 2.5));
       final bool approachTurn =
           nextLegAngle != null &&
           ((vDotU > turnSpeedThresh &&
                   stepsToTurn <= max(4.5, leadDist + 2.0)) ||
-              (doubleTurnAhead && vDotU > 3.0 && stepsToTurn <= 5));
+              (doubleTurnAhead && vDotU > 2.5 && stepsToTurn <= 5));
       if (approachTurn) {
         final double nlx = -sin(nextLegAngle);
         final double nly = cos(nextLegAngle);
-        final double speedThresh = doubleTurnAhead ? 3.0 : turnSpeedThresh;
-        final double counter = ((vDotU - speedThresh) * 0.28).clamp(0.0, 1.3);
+        final double speedThresh = doubleTurnAhead ? 2.5 : turnSpeedThresh;
+        final double counter = ((vDotU - speedThresh) * 0.35).clamp(0.0, 1.4);
         steerX = nlx - ux * counter;
         steerY = nly - uy * counter;
         seekReason = 'approachTurn';
       } else if (nextLegAngle != null && stepsToTurn <= 3) {
-        // Pre-rotate partially into the upcoming mid-corridor gap so gravity
-        // is already leaning into the side opening when Pacman arrives.
+        // Pre-rotate progressively into the upcoming mid-corridor gap so
+        // gravity pulls strongly into the opening instead of overshooting it.
+        // Keep bias gentle when nearly stationary so side-wall friction never
+        // stalls Pacman before reaching the gap.
         final double nlx = -sin(nextLegAngle);
         final double nly = cos(nextLegAngle);
-        steerX = ux * 0.6 + nlx * 0.4;
-        steerY = uy * 0.6 + nly * 0.4;
+        final double baseTurnWeight = stepsToTurn <= 1
+            ? 0.80
+            : (stepsToTurn == 2 ? 0.55 : 0.40);
+        final double turnWeight = vDotU < 0.8 ? 0.35 : baseTurnWeight;
+        final double fwdWeight = 1.0 - turnWeight;
+        steerX = ux * fwdWeight + nlx * turnWeight;
+        steerY = uy * fwdWeight + nly * turnWeight;
         seekReason = 'preTurn';
       } else if (vDotU > cruiseLimit) {
         // Cruise speed governor: brake opposite `u` and only lean sideways into
@@ -416,7 +429,9 @@ extension _MazeSolverSeek on MazeSolver {
     // Pacman rolls rapidly across the pocket.
     // Once at the outer vertical shaft (col 10 or col 19), stop overriding so
     // normal MPC handles climbing up to row 5 safely around ghosts.
-    if (_adapter.multipleSpawningGhosts && !_adapter.homingGhosts) {
+    if (_adapter.useScriptedOpening &&
+        _adapter.multipleSpawningGhosts &&
+        !_adapter.homingGhosts) {
       final (int pr, int pc) = _worldToCell(pacPos);
       final (int spR, int spC) = _worldToCell(_adapter.ghostStart);
       if (pr >= spR - 3 && pr <= spR - 1) {
