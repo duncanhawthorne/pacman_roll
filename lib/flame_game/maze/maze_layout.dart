@@ -7,6 +7,9 @@ class MazeLayout {
     _layout = MazeData.getLayout(mazeId, raceMode: raceMode);
   }
 
+  /// Creates a [MazeLayout] directly from a decoded tile grid (e.g. for tests).
+  MazeLayout.fromGrid(List<List<Tile>> grid) : _layout = grid;
+
   late final List<List<Tile>> _layout;
 
   static const int _bufferColumns = 2;

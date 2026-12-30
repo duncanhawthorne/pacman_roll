@@ -1,0 +1,133 @@
+import 'package:flame/components.dart';
+import 'package:flutter/foundation.dart';
+
+import '../../components/ghost.dart';
+import '../../components/pacman.dart';
+import '../../components/pellet.dart';
+import '../../components/sprite_character.dart';
+import '../../components/super_pellet.dart';
+import '../../custom_game.dart';
+import '../../custom_world.dart';
+import '../../maze/maze.dart';
+import 'solver_world_adapter.dart';
+
+/// Adapts the live Flame [CustomGame] / [CustomWorld] to the shared pure-Dart
+/// [SolverWorldAdapter] interface used by [MazeSolverCore].
+class FlameSolverAdapter implements SolverWorldAdapter {
+  FlameSolverAdapter({required this.game, required this.world});
+
+  final CustomGame game;
+  final CustomWorld world;
+
+  @override
+  int get mazeId => maze.mazeId;
+
+  @override
+  int get layoutRows => maze.layout.length;
+
+  @override
+  int get layoutCols => maze.layout.lengthH;
+
+  @override
+  bool wallAt(int i, int j) => maze.layout.wallAt(i, j);
+
+  @override
+  double get blockWidth => maze.dimensions.blockWidth;
+
+  @override
+  Vector2 get ghostStart => maze.dimensions.ghostStart;
+
+  @override
+  Vector2 locationOfIJ(
+    int i,
+    int j, {
+    double ioffset = 0,
+    double joffset = 0,
+    Vector2? output,
+  }) {
+    return maze.dimensions.locationOfIJ(
+      i,
+      j,
+      ioffset: ioffset,
+      joffset: joffset,
+      output: output ?? Vector2.zero(),
+    );
+  }
+
+  @override
+  int get levelNumber => game.level.number;
+
+  @override
+  double get levelSpeed => game.level.levelSpeed;
+
+  @override
+  bool get homingGhosts => game.level.homingGhosts;
+
+  @override
+  bool get multipleSpawningGhosts => game.level.multipleSpawningGhosts;
+
+  @override
+  bool get useScriptedOpening => true;
+
+  @override
+  bool get isLive => game.isLive && game.playState == PlayState.gaming;
+
+  @override
+  bool get isWonOrLost => game.session.isWonOrLost;
+
+  @override
+  bool get winState => world.pellets.winState;
+
+  @override
+  int get deaths => game.session.numberOfDeathsNotifier.value;
+
+  @override
+  SolverPacman? get pacman {
+    if (world.pacmans.pacmanList.isEmpty) return null;
+    final Pacman pac = world.pacmans.pacmanList.first;
+    return (
+      position: pac.position,
+      velocity: pac.velocity,
+      isDead: pac.current == CharacterState.dead,
+      isSpawning: pac.current == CharacterState.spawning,
+    );
+  }
+
+  @override
+  List<SolverGhost> get ghosts {
+    return world.ghosts.ghostList
+        .map(
+          (Ghost g) => (
+            id: g,
+            position: g.position,
+            velocity: g.velocity,
+            isDangerous:
+                g.current == CharacterState.normal ||
+                g.current == CharacterState.scaredIsh,
+            isScared: g.current == CharacterState.scared,
+            isSpawning: g.current == CharacterState.spawning,
+            spawnTargetPosition: g.spawnTargetPosition,
+            spawnRemainingSec: g.spawnRemainingSec,
+          ),
+        )
+        .toList(growable: false);
+  }
+
+  @override
+  List<SolverPellet> get pellets {
+    return world.pellets.children
+        .whereType<Pellet>()
+        .map((Pellet p) => (position: p.position, isSuper: p is SuperPellet))
+        .toList(growable: false);
+  }
+
+  @override
+  void applyAngle(double angle) {
+    world.dragRotate.setMazeAngle(angle);
+  }
+
+  @override
+  void logLine(String message) {
+    debugPrint(message);
+  }
+}
