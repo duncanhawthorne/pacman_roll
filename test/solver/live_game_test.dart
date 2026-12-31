@@ -22,6 +22,7 @@ import 'package:pacman_roll/app_lifecycle/app_lifecycle.dart';
 import 'package:pacman_roll/audio/audio_controller.dart';
 import 'package:pacman_roll/flame_game/custom_game.dart';
 import 'package:pacman_roll/flame_game/game_screen.dart';
+import 'package:pacman_roll/flame_game/managers/maze_solver.dart';
 import 'package:pacman_roll/flame_game/managers/solver/flame_solver_adapter.dart';
 import 'package:pacman_roll/flame_game/maze/maze.dart';
 import 'package:pacman_roll/level_selection/levels.dart';
@@ -201,6 +202,8 @@ void main() {
               ..playState = PlayState.gaming;
 
             final Stopwatch wallClock = Stopwatch()..start();
+            int gameUpdateUs = 0;
+            int yieldUs = 0;
             double elapsedSim = 0;
             int step = 0;
             int prevGhostChildren = game.world.ghosts.children.length;
@@ -212,12 +215,21 @@ void main() {
               final double stepDt = kDeterministicTimestepEnabled
                   ? baseDt
                   : game.nextDeterministicDt();
+              final int tUpd = MazeSolver.profilingEnabled
+                  ? wallClock.elapsedMicroseconds
+                  : 0;
               game.update(stepDt);
+              if (MazeSolver.profilingEnabled) {
+                gameUpdateUs += wallClock.elapsedMicroseconds - tUpd;
+              }
               elapsedSim += baseDt;
               step++;
               // Flush microtasks every frame, and also yield one event-loop
               // turn whenever a new ghost is spawned so its async onLoad()
               // completes before the next frame just like main Chrome's rAF.
+              final int tYld = MazeSolver.profilingEnabled
+                  ? wallClock.elapsedMicroseconds
+                  : 0;
               for (int m = 0; m < 8; m++) {
                 await Future<void>.value();
               }
@@ -226,8 +238,22 @@ void main() {
                 prevGhostChildren = ghostChildren;
                 await Future<void>.delayed(Duration.zero);
               }
+              if (MazeSolver.profilingEnabled) {
+                yieldUs += wallClock.elapsedMicroseconds - tYld;
+              }
             }
             wallClock.stop();
+            if (MazeSolver.profilingEnabled) {
+              // ignore: avoid_print
+              print(
+                game.world.mazeSolver.formatProfileReport(
+                  gameUpdateUs: gameUpdateUs,
+                  yieldUs: yieldUs,
+                  wallUs: wallClock.elapsedMicroseconds,
+                  totalFrames: step,
+                ),
+              );
+            }
             wallSec = wallClock.elapsedMilliseconds / 1000.0;
             wallTimedOut =
                 !game.session.isWonOrLost &&

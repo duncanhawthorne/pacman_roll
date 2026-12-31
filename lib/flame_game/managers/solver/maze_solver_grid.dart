@@ -26,13 +26,41 @@ extension _MazeSolverGrid on MazeSolver {
         _passableFlat[rowOff + j] = _passable[i][j] ? 1 : 0;
       }
     }
+    _ghostDistFlat = Int32List(cellCount);
+    _gDistPrevMazeId = -999;
+    _gDistPrevSeedCount = -1;
+    _bfsDist = Int32List(cellCount);
+    _bfsParent = Int32List(cellCount);
+    _bfsDist2 = Int32List(cellCount);
+    _bfsParent2 = Int32List(cellCount);
+    _bfsDistAlt = Int32List(cellCount);
+    _bfsParentAlt = Int32List(cellCount);
     _bfsMoveCost = Float64List(cellCount);
     _bfsQueue = Int32List(cellCount + 1);
     _bfsInQueue = Uint8List(cellCount);
+    _pathBuf = Int32List(cellCount + 1);
+    _bfsCache0MazeId = -999;
+    _bfsCache1MazeId = -999;
+    _pelIndexAtCell = Int32List(cellCount);
+    _lockedRankAtCell = Int32List(cellCount);
+    _cellStampBuf = Int32List(cellCount);
+    _cellStampGen = 0;
+    _trailStampBuf = Int32List(cellCount);
+    _trailStampGen = 0;
+    _blkVisitStamp = Int32List(cellCount);
+    _blkVisitGen = 0;
+    _blkPrevStamp = Int32List(cellCount);
+    _blkPrevGen = 0;
+    _cachedPelletCount = -1;
+    _cachedPelletMazeId = -999;
     _portalRow = List<bool>.generate(
       _rows,
       (int i) => _passable[i][0] && _passable[i][_cols - 1],
     );
+    _portalRowFlat = Uint8List(_rows);
+    for (int i = 0; i < _rows; i++) {
+      _portalRowFlat[i] = _portalRow[i] ? 1 : 0;
+    }
     _hasPortal = _portalRow.any((bool p) => p);
     _cellDegree = List<List<int>>.generate(
       _rows,
@@ -50,6 +78,13 @@ extension _MazeSolverGrid on MazeSolver {
         return deg;
       }),
     );
+    _cellDegreeFlat = Int32List(cellCount);
+    for (int i = 0; i < _rows; i++) {
+      final int rowOff = i * _cols;
+      for (int j = 0; j < _cols; j++) {
+        _cellDegreeFlat[rowOff + j] = _cellDegree[i][j];
+      }
+    }
 
     // Precompute vertical drop depth and nearest cross-half drain column
     // offset (e.g. col 7 and col 22 highways on _p1) along unbroken horizontal
@@ -149,6 +184,15 @@ extension _MazeSolverGrid on MazeSolver {
         }
       }
     }
+    _downDrainDcFlat = Int32List(cellCount);
+    _upDrainDcFlat = Int32List(cellCount);
+    for (int i = 0; i < _rows; i++) {
+      final int rowOff = i * _cols;
+      for (int j = 0; j < _cols; j++) {
+        _downDrainDcFlat[rowOff + j] = _downDrainDc[i][j];
+        _upDrainDcFlat[rowOff + j] = _upDrainDc[i][j];
+      }
+    }
   }
 
   /// Signed horizontal delta (`-6..+6`, `0` if on column, `99` if none) to the
@@ -219,9 +263,82 @@ extension _MazeSolverGrid on MazeSolver {
     return _passableFlat[ri * _cols + ci] != 0;
   }
 
-  List<SolverPellet> _currentPellets() {
-    if (!_frameCacheActive) return _adapter.pellets;
-    return _framePellets ??= _adapter.pellets;
+  /// Refreshes the flat typed-array pellet cache only when a pellet was eaten
+  /// or the maze changed (pellets never move, so ~244 refreshes/level instead
+  /// of 60x/second).
+  void _ensurePelletCache() {
+    final int rem = _adapter.pelletsRemaining;
+    final int mId = _adapter.mazeId;
+    if (_cachedPelletCount == rem && _cachedPelletMazeId == mId) {
+      return;
+    }
+    final int t0 = MazeSolver.profilingEnabled
+        ? _profSw.elapsedMicroseconds
+        : 0;
+    final List<SolverPellet> list = _adapter.pellets;
+    final int n = list.length;
+    if (_pelRow.length < n) {
+      _pelRow = Int32List(n);
+      _pelCol = Int32List(n);
+      _pelCellIdx = Int32List(n);
+      _pelUniqueIdx = Int32List(n);
+      _pelWorldX = Float64List(n);
+      _pelWorldY = Float64List(n);
+      _pelGridR = Float64List(n);
+      _pelGridC = Float64List(n);
+      _pelIsSuper = Uint8List(n);
+    }
+    _pelIndexAtCell.fillRange(0, _pelIndexAtCell.length, -1);
+    final double bw = _adapter.blockWidth;
+    final double halfColsOff = _adapter.layoutCols * 0.5 - 1.0;
+    final double halfRowsOff = _adapter.layoutRows * 0.5 - 1.0;
+    final int cols = _cols;
+    int uniqueCount = 0;
+    for (int i = 0; i < n; i++) {
+      final SolverPellet p = list[i];
+      final double wx = p.position.x;
+      final double wy = p.position.y;
+      final double gc = wx / bw + halfColsOff;
+      final double gr = wy / bw + halfRowsOff;
+      final int r0 = gr.round().clamp(0, _rows - 1);
+      final int c0 = gc.round().clamp(0, cols - 1);
+      int pr = r0;
+      int pc = c0;
+      if (_passableFlat[r0 * cols + c0] == 0) {
+        final (int nr, int nc) = _nearestPassable(r0, c0);
+        pr = nr;
+        pc = nc;
+      }
+      final int cIdx = pr * cols + pc;
+      _pelRow[i] = pr;
+      _pelCol[i] = pc;
+      _pelCellIdx[i] = cIdx;
+      _pelWorldX[i] = wx;
+      _pelWorldY[i] = wy;
+      _pelGridR[i] = gr;
+      _pelGridC[i] = gc;
+      _pelIsSuper[i] = p.isSuper ? 1 : 0;
+      final int prev = _pelIndexAtCell[cIdx];
+      _pelIndexAtCell[cIdx] = i;
+      if (prev < 0) {
+        _pelUniqueIdx[uniqueCount++] = i;
+      } else {
+        // Keep last-write-wins matching Map<(int, int), SolverPellet>.
+        for (int u = uniqueCount - 1; u >= 0; u--) {
+          if (_pelUniqueIdx[u] == prev) {
+            _pelUniqueIdx[u] = i;
+            break;
+          }
+        }
+      }
+    }
+    _pelCount = n;
+    _pelUniqueCount = uniqueCount;
+    _cachedPelletCount = rem;
+    _cachedPelletMazeId = mId;
+    if (MazeSolver.profilingEnabled) {
+      _profPelletsSnapUs += _profSw.elapsedMicroseconds - t0;
+    }
   }
 
   List<SolverGhost> _dangerousGhosts() {
@@ -273,6 +390,19 @@ extension _MazeSolverGrid on MazeSolver {
     final double gx = -sin(angle);
     final double gy = cos(angle);
     int belowCount = 0;
+    if (_frameCacheActive && identical(ghosts, _frameDangerGhosts)) {
+      final double px = pacPos.x;
+      final double py = pacPos.y;
+      final Float64List fx = _fgDangerX;
+      final Float64List fy = _fgDangerY;
+      final int n = _fgDangerCount;
+      for (int i = 0; i < n; i++) {
+        if ((fx[i] - px) * gx + (fy[i] - py) * gy > 0) {
+          belowCount++;
+        }
+      }
+      return (belowCount * 100 / n).round();
+    }
     for (final SolverGhost g in ghosts) {
       final double dx = g.position.x - pacPos.x;
       final double dy = g.position.y - pacPos.y;
@@ -283,56 +413,10 @@ extension _MazeSolverGrid on MazeSolver {
     return (belowCount * 100 / ghosts.length).round();
   }
 
-  /// Returns proximity-weighted fraction (0.0..1.0) of [ghosts] that are
-  /// "below" a grid position `(pacR, pacC)` under gravity angle [angle].
-  /// Nearby ghosts are weighted much more heavily than distant ghosts.
-  double _computeBelowRatioAtGrid(
-    double pacR,
-    double pacC,
-    List<SolverGhost> ghosts,
-    double angle,
-  ) {
-    if (ghosts.isEmpty) return 1.0;
-    final double gx = -sin(angle);
-    final double gy = cos(angle);
-    double belowWeight = 0;
-    double totalWeight = 0;
-    for (final SolverGhost g in ghosts) {
-      final (double gr, double gc) = _worldToGridFloat(g.position);
-      final double dx = gc - pacC;
-      final double dy = gr - pacR;
-      final double dist = sqrt(dx * dx + dy * dy);
-      final double w = 1.0 / (1.0 + dist * 0.25);
-      totalWeight += w;
-      if (dx * gx + dy * gy > 0) {
-        belowWeight += w;
-      }
-    }
-    return totalWeight > 0 ? belowWeight / totalWeight : 1.0;
-  }
-
-  /// Returns true if grid row [r] (or an immediately adjacent row) is a
-  /// horizontal portal tunnel.
-  bool _isPortalRow(double r) {
-    if (!_hasPortal || _portalRow.isEmpty) return false;
-    final int ri = r.round().clamp(0, _rows - 1);
-    return _portalRow[ri];
-  }
-
   /// Wraps a horizontal grid delta `dc` across the left/right portal tunnel
   /// when the current maze actually has a horizontal portal.
   double _wrappedDc(double dc) {
     if (_hasPortal && dc.abs() > _cols * 0.5) {
-      return dc - dc.sign * _cols;
-    }
-    return dc;
-  }
-
-  /// Wraps a horizontal grid delta `dc` only when both [r1] and [r2] lie on a
-  /// portal row, so entities on walled rows never see phantom wrap-around
-  /// proximity across solid outer walls.
-  double _wrappedDcAt(double dc, double r1, double r2) {
-    if (_isPortalRow(r1) && _isPortalRow(r2) && dc.abs() > _cols * 0.5) {
       return dc - dc.sign * _cols;
     }
     return dc;
@@ -353,11 +437,13 @@ extension _MazeSolverGrid on MazeSolver {
 
   Set<Object> _updateGhostVelocities(List<SolverGhost> ghosts, double dt) {
     final double bw = _adapter.blockWidth;
-    final Set<Object> activeSet = <Object>{
-      for (final SolverGhost g in ghosts) g.id,
-    };
+    final Set<Object> activeSet = _activeGhostIdsBuf..clear();
+    for (int i = 0; i < ghosts.length; i++) {
+      activeSet.add(ghosts[i].id);
+    }
     _ghostVelBlocks.removeWhere((Object id, _) => !activeSet.contains(id));
-    for (final SolverGhost g in ghosts) {
+    for (int i = 0; i < ghosts.length; i++) {
+      final SolverGhost g = ghosts[i];
       _ghostVelBlocks
           .putIfAbsent(g.id, Vector2.zero)
           .setValues(g.velocity.x / bw, g.velocity.y / bw);
@@ -368,24 +454,169 @@ extension _MazeSolverGrid on MazeSolver {
   /// Multi-source BFS from all dangerous ghosts, returning corridor step
   /// distance from the nearest dangerous ghost for every cell.
   ///
-  /// On homing-ghost levels, a freshly spawned flying ghost (`landInSec > 0.45`)
-  /// targeting a cell right beneath Pacman (`<= 3.0` blocks away) is NOT seeded
-  /// into `ghostDist` yet so BFS stays unblinded to route Pacman forward away
-  /// from it (while MPC uses its exact `landInSec` and `_recentTrail` blocks
-  /// immediate backtracking). Once Pacman moves > 3 blocks away OR the ghost
-  /// is within 0.45s of landing, its target cell is seeded at `gDist = 0`.
-  List<List<int>> _computeGhostDistGrid(
+  /// Uses exact seed-cell signature caching: when the set of ghost/spawner
+  /// seed cells is unchanged since the previous tick, reuses `_ghostDistFlat`
+  /// directly (exact bit-for-bit match, zero BFS work).
+  Int32List _computeGhostDistGrid(
     List<SolverGhost> dangerGhosts, {
     Vector2? pacPos,
   }) {
     const int inf = 999;
-    final List<List<int>> gDist = List<List<int>>.generate(
-      _rows,
-      (_) => List<int>.filled(_cols, inf),
-    );
-    final List<({Vector2 pos, double landInSec})> spawningEtas =
-        _spawningGhostsWithEta();
-    if (dangerGhosts.isEmpty && spawningEtas.isEmpty) {
+    final Int32List gDist = _ghostDistFlat;
+    final int rows = _rows;
+    final int cols = _cols;
+    final Uint8List passFlat = _passableFlat;
+    final bool useFlatFrame =
+        _frameCacheActive && identical(dangerGhosts, _frameDangerGhosts);
+    final int nDanger = useFlatFrame ? _fgDangerCount : dangerGhosts.length;
+    final int nSpawn = useFlatFrame
+        ? _fgSpawnCount
+        : _spawningGhostsWithEta().length;
+
+    final int maxSeeds = nDanger + nSpawn + 1;
+    if (_gDistCurSeeds.length < maxSeeds) {
+      _gDistCurSeeds = Int32List(maxSeeds);
+      _gDistPrevSeeds = Int32List(maxSeeds);
+    }
+    final Int32List curSeeds = _gDistCurSeeds;
+    final int seedStamp = ++_cellStampGen;
+    int seedCount = 0;
+
+    if (useFlatFrame) {
+      final Int32List cR = _fgDangerCellR;
+      final Int32List cC = _fgDangerCellC;
+      for (int i = 0; i < nDanger; i++) {
+        final int gi = cR[i];
+        final int gj = cC[i];
+        int pIdx = gi * cols + gj;
+        if (passFlat[pIdx] == 0) {
+          final (int pi, int pj) = _nearestPassable(gi, gj);
+          pIdx = pi * cols + pj;
+        }
+        if (_cellStampBuf[pIdx] != seedStamp) {
+          _cellStampBuf[pIdx] = seedStamp;
+          curSeeds[seedCount++] = pIdx;
+        }
+      }
+      if (nSpawn > 0) {
+        final double bw = _adapter.blockWidth;
+        final bool isHoming = _adapter.homingGhosts;
+        final double pacX = pacPos?.x ?? 0.0;
+        final double pacY = pacPos?.y ?? 0.0;
+        final Float64List sX = _fgSpawnX;
+        final Float64List sY = _fgSpawnY;
+        final Float64List sGr = _fgSpawnGr;
+        final Float64List sGc = _fgSpawnGc;
+        final Float64List sLand = _fgSpawnLandIn;
+        final int maxR = rows - 1;
+        final int maxC = cols - 1;
+        for (int i = 0; i < nSpawn; i++) {
+          if (isHoming && pacPos != null && sLand[i] > 0.45) {
+            final double dx = _wrappedDxBlocks(pacX, sX[i], bw);
+            final double dy = (sY[i] - pacY) / bw;
+            if (dx * dx + dy * dy <= 9.0) {
+              continue;
+            }
+          }
+          int gi = sGr[i].round();
+          if (gi < 0) {
+            gi = 0;
+          } else if (gi > maxR) {
+            gi = maxR;
+          }
+          int gj = sGc[i].round();
+          if (gj < 0) {
+            gj = 0;
+          } else if (gj > maxC) {
+            gj = maxC;
+          }
+          int pIdx = gi * cols + gj;
+          if (passFlat[pIdx] == 0) {
+            final (int pi, int pj) = _nearestPassable(gi, gj);
+            pIdx = pi * cols + pj;
+          }
+          if (_cellStampBuf[pIdx] != seedStamp) {
+            _cellStampBuf[pIdx] = seedStamp;
+            curSeeds[seedCount++] = pIdx;
+          }
+        }
+      }
+    } else {
+      for (final SolverGhost g in dangerGhosts) {
+        final (int gi, int gj) = _worldToCell(g.position);
+        int pIdx = gi * cols + gj;
+        if (passFlat[pIdx] == 0) {
+          final (int pi, int pj) = _nearestPassable(gi, gj);
+          pIdx = pi * cols + pj;
+        }
+        if (_cellStampBuf[pIdx] != seedStamp) {
+          _cellStampBuf[pIdx] = seedStamp;
+          curSeeds[seedCount++] = pIdx;
+        }
+      }
+      final double bw = _adapter.blockWidth;
+      for (final ({Vector2 pos, double landInSec}) spn
+          in _spawningGhostsWithEta()) {
+        if (_adapter.homingGhosts &&
+            pacPos != null &&
+            spn.landInSec > 0.45 &&
+            _wrappedDistBlocks(pacPos, spn.pos, bw) <= 3.0) {
+          continue;
+        }
+        final (int gi, int gj) = _worldToCell(spn.pos);
+        int pIdx = gi * cols + gj;
+        if (passFlat[pIdx] == 0) {
+          final (int pi, int pj) = _nearestPassable(gi, gj);
+          pIdx = pi * cols + pj;
+        }
+        if (_cellStampBuf[pIdx] != seedStamp) {
+          _cellStampBuf[pIdx] = seedStamp;
+          curSeeds[seedCount++] = pIdx;
+        }
+      }
+    }
+
+    int fixedSeed = -1;
+    int fixedVal = -1;
+    if (_adapter.multipleSpawningGhosts && !_adapter.homingGhosts) {
+      final (int si, int sj) = _worldToCell(_adapter.ghostStart);
+      final (int pi, int pj) = _nearestPassable(si, sj);
+      fixedSeed = pi * cols + pj;
+      final int remPellets = _adapter.pelletsRemaining;
+      fixedVal = remPellets > 6 ? (remPellets <= 10 ? 2 : 1) : 0;
+    }
+
+    // Exact cache hit check: if every 0-seed cell and fixed-spawner seed
+    // matches the previous tick, `_ghostDistFlat` is already exact.
+    if (_gDistPrevMazeId == _cachedMazeId &&
+        _gDistPrevSeedCount == seedCount &&
+        _gDistPrevFixedSeed == fixedSeed &&
+        _gDistPrevFixedVal == fixedVal) {
+      bool same = true;
+      final Int32List prevSeeds = _gDistPrevSeeds;
+      for (int i = 0; i < seedCount; i++) {
+        if (curSeeds[i] != prevSeeds[i]) {
+          same = false;
+          break;
+        }
+      }
+      if (same) {
+        return gDist;
+      }
+    }
+
+    _gDistPrevMazeId = _cachedMazeId;
+    _gDistPrevSeedCount = seedCount;
+    _gDistPrevFixedSeed = fixedSeed;
+    _gDistPrevFixedVal = fixedVal;
+    final Int32List prevSeeds = _gDistPrevSeeds;
+    for (int i = 0; i < seedCount; i++) {
+      prevSeeds[i] = curSeeds[i];
+    }
+    _ghostDistGen++;
+
+    gDist.fillRange(0, gDist.length, inf);
+    if (seedCount == 0 && fixedSeed < 0) {
       return gDist;
     }
 
@@ -393,57 +624,23 @@ extension _MazeSolverGrid on MazeSolver {
     final int qCap = q.length;
     int qHead = 0;
     int qTail = 0;
-    final int cols = _cols;
-
-    for (final SolverGhost g in dangerGhosts) {
-      final (int gi, int gj) = _worldToCell(g.position);
-      final (int pi, int pj) = _nearestPassable(gi, gj);
-      if (gDist[pi][pj] != 0) {
-        gDist[pi][pj] = 0;
-        q[qTail++] = pi * cols + pj;
-        if (qTail == qCap) qTail = 0;
-      }
+    for (int i = 0; i < seedCount; i++) {
+      final int pIdx = curSeeds[i];
+      gDist[pIdx] = 0;
+      q[qTail++] = pIdx;
+      if (qTail == qCap) qTail = 0;
     }
 
-    // Treat the landing position of currently flying/spawning ghosts as active
-    // hazards, except brand-new homing spawns right under Pacman's feet while
-    // Pacman is still rolling out of them.
-    final double bw = _adapter.blockWidth;
-    for (final ({Vector2 pos, double landInSec}) spn in spawningEtas) {
-      if (_adapter.homingGhosts &&
-          pacPos != null &&
-          spn.landInSec > 0.45 &&
-          _wrappedDistBlocks(pacPos, spn.pos, bw) <= 3.0) {
-        continue;
-      }
-      final (int gi, int gj) = _worldToCell(spn.pos);
-      final (int pi, int pj) = _nearestPassable(gi, gj);
-      if (gDist[pi][pj] != 0) {
-        gDist[pi][pj] = 0;
-        q[qTail++] = pi * cols + pj;
-        if (qTail == qCap) qTail = 0;
-      }
-    }
-
-    // On non-homing spawner levels (e.g. L3-L6), avoid the fixed ghost spawn
-    // point: phase down the wider avoidance radius in the last 10 pellets,
-    // and at <= 6 pellets only block the exact spawn cell itself (no BFS flood)
-    // so Pacman never routes directly through the spawner while still freely
-    // sweeping adjacent pellets.
-    final int remPellets = _adapter.pelletsRemaining;
-    if (_adapter.multipleSpawningGhosts && !_adapter.homingGhosts) {
-      final (int si, int sj) = _worldToCell(_adapter.ghostStart);
-      final (int pi, int pj) = _nearestPassable(si, sj);
-      if (remPellets > 6) {
-        final int seedDist = remPellets <= 10 ? 2 : 1;
-        if (gDist[pi][pj] > seedDist) {
-          gDist[pi][pj] = seedDist;
-          q[qTail++] = pi * cols + pj;
+    if (fixedSeed >= 0) {
+      if (fixedVal > 0) {
+        if (gDist[fixedSeed] > fixedVal) {
+          gDist[fixedSeed] = fixedVal;
+          q[qTail++] = fixedSeed;
           if (qTail == qCap) qTail = 0;
         }
       } else {
         // Exact 1-cell hazard only (don't enqueue into BFS flood).
-        gDist[pi][pj] = 0;
+        gDist[fixedSeed] = 0;
       }
     }
 
@@ -452,20 +649,34 @@ extension _MazeSolverGrid on MazeSolver {
       if (qHead == qCap) qHead = 0;
       final int ci = idx ~/ cols;
       final int cj = idx - ci * cols;
-      final int nextDist = gDist[ci][cj] + 1;
-      for (final (int di, int dj) in MazeSolver._dirs) {
-        final int ni = ci + di;
-        int nj = cj + dj;
-        if (ni < 0 || ni >= _rows) continue;
-        if (nj < 0) {
-          nj = cols - 1;
-        } else if (nj >= cols) {
-          nj = 0;
+      final int nextDist = gDist[idx] + 1;
+
+      if (ci > 0) {
+        final int nIdx = idx - cols;
+        if (gDist[nIdx] > nextDist && passFlat[nIdx] != 0) {
+          gDist[nIdx] = nextDist;
+          q[qTail++] = nIdx;
+          if (qTail == qCap) qTail = 0;
         }
-        if (gDist[ni][nj] <= nextDist) continue;
-        if (_passableFlat[ni * cols + nj] == 0) continue;
-        gDist[ni][nj] = nextDist;
-        q[qTail++] = ni * cols + nj;
+      }
+      if (ci + 1 < rows) {
+        final int nIdx = idx + cols;
+        if (gDist[nIdx] > nextDist && passFlat[nIdx] != 0) {
+          gDist[nIdx] = nextDist;
+          q[qTail++] = nIdx;
+          if (qTail == qCap) qTail = 0;
+        }
+      }
+      final int leftIdx = cj > 0 ? idx - 1 : idx + cols - 1;
+      if (gDist[leftIdx] > nextDist && passFlat[leftIdx] != 0) {
+        gDist[leftIdx] = nextDist;
+        q[qTail++] = leftIdx;
+        if (qTail == qCap) qTail = 0;
+      }
+      final int rightIdx = cj + 1 < cols ? idx + 1 : idx - cols + 1;
+      if (gDist[rightIdx] > nextDist && passFlat[rightIdx] != 0) {
+        gDist[rightIdx] = nextDist;
+        q[qTail++] = rightIdx;
         if (qTail == qCap) qTail = 0;
       }
     }

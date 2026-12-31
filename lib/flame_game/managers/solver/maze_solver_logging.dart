@@ -45,32 +45,57 @@ extension _MazeSolverLogging on MazeSolver {
   /// the top 3 highest-risk ghosts in `_lastTopThreats`.
   void _updateGhostThreats(Vector2 pacPos, List<SolverGhost> dangerGhosts) {
     final double bw = _adapter.blockWidth;
-    final Set<Object> activeSet = dangerGhosts
-        .map((SolverGhost g) => g.id)
-        .toSet();
+    final Set<Object> activeSet = _activeGhostIdsBuf;
     _ghostRiskHistory.removeWhere((Object id, _) => !activeSet.contains(id));
+    _ghostHighRiskStartSec.removeWhere(
+      (Object id, _) => !activeSet.contains(id),
+    );
 
     final List<_GhostThreat> ranked = <_GhostThreat>[];
+    final bool useFlat =
+        _frameCacheActive && identical(dangerGhosts, _frameDangerGhosts);
+    final int nD = useFlat ? _fgDangerCount : dangerGhosts.length;
+    final double pacX = pacPos.x;
+    final double pacY = pacPos.y;
 
-    for (final SolverGhost g in dangerGhosts) {
-      final double dx = _wrappedDxBlocks(pacPos.x, g.position.x, bw);
-      final double dy = (g.position.y - pacPos.y) / bw;
+    for (int i = 0; i < nD; i++) {
+      final SolverGhost g = dangerGhosts[i];
+      final double gx = useFlat ? _fgDangerX[i] : g.position.x;
+      final double gy = useFlat ? _fgDangerY[i] : g.position.y;
+      final double dx = _wrappedDxBlocks(pacX, gx, bw);
+      final double dy = (gy - pacY) / bw;
       final double distBlocks = sqrt(dx * dx + dy * dy);
       double closing = 0.0;
       if (distBlocks > 1e-4) {
-        final Vector2? gv = _ghostVelBlocks[g.id];
-        final double relVx = (gv?.x ?? 0.0) - _pacVelBlocks.x;
-        final double relVy = (gv?.y ?? 0.0) - _pacVelBlocks.y;
-        // Positive when ghost and Pacman are closing distance toward each other.
+        final double gvx = useFlat
+            ? _fgDangerVx[i]
+            : (_ghostVelBlocks[g.id]?.x ?? 0.0);
+        final double gvy = useFlat
+            ? _fgDangerVy[i]
+            : (_ghostVelBlocks[g.id]?.y ?? 0.0);
+        final double relVx = gvx - _pacVelBlocks.x;
+        final double relVy = gvy - _pacVelBlocks.y;
         closing = -((relVx * dx + relVy * dy) / distBlocks);
       }
 
-      final double prox = ((8.5 - distBlocks) / 7.5).clamp(0.0, 1.0);
-      final double closeBoost = (closing / 12.0).clamp(0.0, 0.35);
-      final int riskPct = ((prox * 0.8 + closeBoost) * 100.0).round().clamp(
-        0,
-        100,
-      );
+      double prox = (8.5 - distBlocks) / 7.5;
+      if (prox < 0.0) {
+        prox = 0.0;
+      } else if (prox > 1.0) {
+        prox = 1.0;
+      }
+      double closeBoost = closing / 12.0;
+      if (closeBoost < 0.0) {
+        closeBoost = 0.0;
+      } else if (closeBoost > 0.35) {
+        closeBoost = 0.35;
+      }
+      int riskPct = ((prox * 0.8 + closeBoost) * 100.0).round();
+      if (riskPct < 0) {
+        riskPct = 0;
+      } else if (riskPct > 100) {
+        riskPct = 100;
+      }
 
       final Queue<(double, int)> hist = _ghostRiskHistory.putIfAbsent(
         g.id,
@@ -81,7 +106,7 @@ extension _MazeSolverLogging on MazeSolver {
         hist.removeFirst();
       }
 
-      // Risk ~1.0s ago (earliest sample within [t-1.2s, t-0.8s], or oldest).
+      // Risk ~1.0s ago (at 10Hz sampling, at most ~30 entries in 3s).
       int prev1sRisk = hist.first.$2;
       for (final (double ts, int r) in hist) {
         if (_elapsedSec - ts <= 1.0) {
@@ -90,25 +115,25 @@ extension _MazeSolverLogging on MazeSolver {
         }
       }
 
-      // Continuous duration this ghost has been at >= _highRiskThresholdPct.
+      // O(1) continuous high-risk duration tracking.
       double highRiskSec = 0.0;
       if (riskPct >= _highRiskThresholdPct) {
-        double firstHighTs = _elapsedSec;
-        bool inHighRun = false;
-        for (final (double ts, int r) in hist) {
-          if (r >= _highRiskThresholdPct) {
-            if (!inHighRun) {
-              firstHighTs = ts;
-              inHighRun = true;
-            }
-          } else {
-            inHighRun = false;
-          }
+        final double startTs = _ghostHighRiskStartSec.putIfAbsent(
+          g.id,
+          () => _elapsedSec,
+        );
+        highRiskSec = _elapsedSec - startTs;
+        if (highRiskSec < 0.0) {
+          highRiskSec = 0.0;
+        } else if (highRiskSec > 99.0) {
+          highRiskSec = 99.0;
         }
-        highRiskSec = (_elapsedSec - firstHighTs).clamp(0.0, 99.0);
+      } else {
+        _ghostHighRiskStartSec.remove(g.id);
       }
 
-      final (int gr, int gc) = _worldToCell(g.position);
+      final int gr = useFlat ? _fgDangerCellR[i] : _worldToCell(g.position).$1;
+      final int gc = useFlat ? _fgDangerCellC[i] : _worldToCell(g.position).$2;
       ranked.add((
         ghost: g,
         x: gc,
@@ -231,17 +256,18 @@ extension _MazeSolverLogging on MazeSolver {
   /// Formats the top 4 nearest dangerous ghosts with velocity vectors.
   String _formatAllGhosts(
     List<SolverGhost> dangerGhosts,
-    List<List<int>> pacBfsDist,
+    Int32List pacBfsDist,
   ) {
     if (dangerGhosts.isEmpty) {
       return '-';
     }
+    final int cols = _cols;
     final List<({int x, int y, int d, double vx, double vy})> entries =
         <({int x, int y, int d, double vx, double vy})>[];
     for (final SolverGhost g in dangerGhosts) {
       final (int gr, int gc) = _worldToCell(g.position);
       final (int pr, int pc) = _nearestPassable(gr, gc);
-      final int d = pacBfsDist[pr][pc];
+      final int d = pacBfsDist[pr * cols + pc];
       final Vector2? gv = _ghostVelBlocks[g.id];
       entries.add((
         x: gc,

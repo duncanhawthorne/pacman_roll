@@ -76,7 +76,6 @@ extension _MazeSolverOpening on MazeSolver {
   /// cage pockets, and already-cleared corridor segments.
   void _advanceOpeningRoute(
     (int, int) pacCell,
-    Map<(int, int), SolverPellet> pelletByCell,
     int midC,
     bool Function((int, int)) isNearCage,
   ) {
@@ -84,19 +83,30 @@ extension _MazeSolverOpening on MazeSolver {
     final List<(int, int)> route = _activeOpeningRoute;
     if (deaths != 0 || _openingWaypointIdx >= route.length) return;
 
-    final bool hasLeftCagePellet = pelletByCell.keys.any(
-      ((int, int) c) => isNearCage(c) && c.$2 < midC,
-    );
-    final bool hasRightCagePellet = pelletByCell.keys.any(
-      ((int, int) c) => isNearCage(c) && c.$2 >= midC,
-    );
+    bool hasLeftCagePellet = false;
+    bool hasRightCagePellet = false;
+    for (int u = 0; u < _pelUniqueCount; u++) {
+      final int pi = _pelUniqueIdx[u];
+      final int r = _pelRow[pi];
+      final int c = _pelCol[pi];
+      if (!isNearCage((r, c))) continue;
+      if (c < midC) {
+        hasLeftCagePellet = true;
+      } else {
+        hasRightCagePellet = true;
+      }
+      if (hasLeftCagePellet && hasRightCagePellet) break;
+    }
     bool segmentHasPellets((int, int) a, (int, int) b) {
       final int minR = min(a.$1, b.$1) - 1;
       final int maxR = max(a.$1, b.$1) + 1;
       final int minC = min(a.$2, b.$2) - 1;
       final int maxC = max(a.$2, b.$2) + 1;
-      for (final (int, int) p in pelletByCell.keys) {
-        if (p.$1 >= minR && p.$1 <= maxR && p.$2 >= minC && p.$2 <= maxC) {
+      for (int u = 0; u < _pelUniqueCount; u++) {
+        final int pi = _pelUniqueIdx[u];
+        final int pr = _pelRow[pi];
+        final int pc = _pelCol[pi];
+        if (pr >= minR && pr <= maxR && pc >= minC && pc <= maxC) {
           return true;
         }
       }
@@ -179,22 +189,27 @@ extension _MazeSolverOpening on MazeSolver {
   })?
   _tryOpeningRouteTarget(
     (int, int) pacCell,
-    ({List<List<int>> dist, List<List<(int, int)?>> parent}) bfs,
-    List<List<int>> ghostDist,
+    ({Int32List dist, Int32List parent}) bfs,
+    Int32List ghostDist,
   ) {
     final List<(int, int)> route = _activeOpeningRoute;
     final (int, int) rawOpenWp = route[_openingWaypointIdx];
     final (int, int) openTarget = _nearestPassable(rawOpenWp.$1, rawOpenWp.$2);
+    final int targetIdx = openTarget.$1 * _cols + openTarget.$2;
     final int minWpGhostDist = _adapter.homingGhosts ? 3 : 5;
-    ({List<List<int>> dist, List<List<(int, int)?>> parent}) activeBfs = bfs;
-    int distToTarget = activeBfs.dist[openTarget.$1][openTarget.$2];
+    ({Int32List dist, Int32List parent}) activeBfs = bfs;
+    int distToTarget = activeBfs.dist[targetIdx];
     if (distToTarget <= 0) {
-      activeBfs = _runBfs(pacCell, ghostDist, minSafeGhostDist: -1);
-      distToTarget = activeBfs.dist[openTarget.$1][openTarget.$2];
+      activeBfs = _runBfs(
+        pacCell,
+        ghostDist,
+        minSafeGhostDist: -1,
+        useAltBuffer: true,
+      );
+      distToTarget = activeBfs.dist[targetIdx];
     }
     if (distToTarget <= 0 ||
-        (ghostDist[openTarget.$1][openTarget.$2] < minWpGhostDist &&
-            distToTarget <= 5)) {
+        (ghostDist[targetIdx] < minWpGhostDist && distToTarget <= 5)) {
       return null;
     }
     _lastStrategyTag = 'open';
@@ -270,14 +285,15 @@ extension _MazeSolverOpening on MazeSolver {
   })?
   _tryTopDownCageAttack(
     (int, int) pacCell,
-    Map<(int, int), SolverPellet> pelletByCell,
     int midC,
     bool Function((int, int)) isNearCage,
-    ({List<List<int>> dist, List<List<(int, int)?>> parent}) bfs,
+    ({Int32List dist, Int32List parent}) bfs,
   ) {
     final List<(int, int)> leftCage = <(int, int)>[];
     final List<(int, int)> rightCage = <(int, int)>[];
-    for (final (int, int) c in pelletByCell.keys) {
+    for (int u = 0; u < _pelUniqueCount; u++) {
+      final int pi = _pelUniqueIdx[u];
+      final (int, int) c = (_pelRow[pi], _pelCol[pi]);
       if (!isNearCage(c)) continue;
       if (c.$2 < midC) {
         leftCage.add(c);
@@ -297,7 +313,7 @@ extension _MazeSolverOpening on MazeSolver {
 
     final (int, int) rawGate = targetLeft ? (5, 10) : (5, 19);
     final (int, int) gateTarget = _nearestPassable(rawGate.$1, rawGate.$2);
-    if (bfs.dist[gateTarget.$1][gateTarget.$2] <= 0) return null;
+    if (bfs.dist[gateTarget.$1 * _cols + gateTarget.$2] <= 0) return null;
 
     _lastStrategyTag = 'cageTop';
     _lockedBlockCells

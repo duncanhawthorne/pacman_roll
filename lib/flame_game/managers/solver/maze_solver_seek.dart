@@ -67,59 +67,118 @@ extension _MazeSolverSeek on MazeSolver {
     final double curGy = cos(_currentAngle);
     final double nxAxis = -uy;
     final double nyAxis = ux;
-    for (final SolverGhost g in _dangerousGhosts()) {
-      final double gdx = _wrappedDxBlocks(pacPos.x, g.position.x, bw);
-      final double gdy = (g.position.y - pacPos.y) / bw;
-      final double dBlocks = sqrt(gdx * gdx + gdy * gdy);
-      if (dBlocks < nearestDangerDist) {
-        nearestDangerDist = dBlocks;
-      }
-      final double along = gdx * ux + gdy * uy;
-      final double perpSigned = gdx * nxAxis + gdy * nyAxis;
-      final double perp = perpSigned.abs();
-      if (along > 0.5 &&
-          along <= aheadRange &&
-          perp <= 1.35 &&
-          along < minGhostAhead) {
-        minGhostAhead = along;
-      } else if (_adapter.homingGhosts &&
-          along > 1.0 &&
-          along <= 12.0 &&
-          perp > 1.35 &&
-          perp <= 4.8 &&
-          along < minCrossAhead) {
-        // Cross-traffic intersection lookahead: detect ghosts in a
-        // perpendicular shaft moving or being pulled by gravity into our
-        // corridor ahead so Pacman brakes before getting T-boned at high speed.
-        final double towardSign = -perpSigned.sign;
-        final Vector2? gv = _ghostVelBlocks[g.id];
-        final double perpVelToward =
-            ((gv?.x ?? 0.0) * nxAxis + (gv?.y ?? 0.0) * nyAxis) * towardSign;
-        final double gravToward =
-            (curGx * nxAxis + curGy * nyAxis) * towardSign;
-        if (perpVelToward > 0.5 || gravToward > 0.25) {
-          minCrossAhead = along;
+    final bool isHoming = _adapter.homingGhosts;
+    final double pacWx = pacPos.x;
+    final double pacWy = pacPos.y;
+    if (_frameCacheActive) {
+      final int nD = _fgDangerCount;
+      final Float64List fx = _fgDangerX;
+      final Float64List fy = _fgDangerY;
+      final Float64List fVx = _fgDangerVx;
+      final Float64List fVy = _fgDangerVy;
+      for (int i = 0; i < nD; i++) {
+        final double gdx = _wrappedDxBlocks(pacWx, fx[i], bw);
+        final double gdy = (fy[i] - pacWy) / bw;
+        final double dBlocks = sqrt(gdx * gdx + gdy * gdy);
+        if (dBlocks < nearestDangerDist) {
+          nearestDangerDist = dBlocks;
+        }
+        final double along = gdx * ux + gdy * uy;
+        final double perpSigned = gdx * nxAxis + gdy * nyAxis;
+        final double perp = perpSigned < 0 ? -perpSigned : perpSigned;
+        if (along > 0.5 &&
+            along <= aheadRange &&
+            perp <= 1.35 &&
+            along < minGhostAhead) {
+          minGhostAhead = along;
+        } else if (isHoming &&
+            along > 1.0 &&
+            along <= 12.0 &&
+            perp > 1.35 &&
+            perp <= 4.8 &&
+            along < minCrossAhead) {
+          final double towardSign = -perpSigned.sign;
+          final double perpVelToward =
+              (fVx[i] * nxAxis + fVy[i] * nyAxis) * towardSign;
+          final double gravToward =
+              (curGx * nxAxis + curGy * nyAxis) * towardSign;
+          if (perpVelToward > 0.5 || gravToward > 0.25) {
+            minCrossAhead = along;
+          }
         }
       }
-    }
-    // Also brake for flying/spawning ghosts whose landing target is ahead in
-    // this corridor and landing soon (<= 0.75s).
-    for (final ({Vector2 pos, double landInSec}) spn
-        in _spawningGhostsWithEta()) {
-      if (spn.landInSec > 0.75) continue;
-      final double gdx = _wrappedDxBlocks(pacPos.x, spn.pos.x, bw);
-      final double gdy = (spn.pos.y - pacPos.y) / bw;
-      final double dBlocks = sqrt(gdx * gdx + gdy * gdy);
-      if (dBlocks < nearestDangerDist) {
-        nearestDangerDist = dBlocks;
+      final int nS = _fgSpawnCount;
+      final Float64List sX = _fgSpawnX;
+      final Float64List sY = _fgSpawnY;
+      final Float64List sLand = _fgSpawnLandIn;
+      for (int i = 0; i < nS; i++) {
+        if (sLand[i] > 0.75) continue;
+        final double gdx = _wrappedDxBlocks(pacWx, sX[i], bw);
+        final double gdy = (sY[i] - pacWy) / bw;
+        final double dBlocks = sqrt(gdx * gdx + gdy * gdy);
+        if (dBlocks < nearestDangerDist) {
+          nearestDangerDist = dBlocks;
+        }
+        final double along = gdx * ux + gdy * uy;
+        final double perpRaw = gdx * nxAxis + gdy * nyAxis;
+        final double perp = perpRaw < 0 ? -perpRaw : perpRaw;
+        if (along > 0.5 &&
+            along <= aheadRange &&
+            perp <= 1.35 &&
+            along < minGhostAhead) {
+          minGhostAhead = along;
+        }
       }
-      final double along = gdx * ux + gdy * uy;
-      final double perp = (gdx * nxAxis + gdy * nyAxis).abs();
-      if (along > 0.5 &&
-          along <= aheadRange &&
-          perp <= 1.35 &&
-          along < minGhostAhead) {
-        minGhostAhead = along;
+    } else {
+      for (final SolverGhost g in _dangerousGhosts()) {
+        final double gdx = _wrappedDxBlocks(pacWx, g.position.x, bw);
+        final double gdy = (g.position.y - pacWy) / bw;
+        final double dBlocks = sqrt(gdx * gdx + gdy * gdy);
+        if (dBlocks < nearestDangerDist) {
+          nearestDangerDist = dBlocks;
+        }
+        final double along = gdx * ux + gdy * uy;
+        final double perpSigned = gdx * nxAxis + gdy * nyAxis;
+        final double perp = perpSigned.abs();
+        if (along > 0.5 &&
+            along <= aheadRange &&
+            perp <= 1.35 &&
+            along < minGhostAhead) {
+          minGhostAhead = along;
+        } else if (isHoming &&
+            along > 1.0 &&
+            along <= 12.0 &&
+            perp > 1.35 &&
+            perp <= 4.8 &&
+            along < minCrossAhead) {
+          final double towardSign = -perpSigned.sign;
+          final Vector2? gv = _ghostVelBlocks[g.id];
+          final double perpVelToward =
+              ((gv?.x ?? 0.0) * nxAxis + (gv?.y ?? 0.0) * nyAxis) * towardSign;
+          final double gravToward =
+              (curGx * nxAxis + curGy * nyAxis) * towardSign;
+          if (perpVelToward > 0.5 || gravToward > 0.25) {
+            minCrossAhead = along;
+          }
+        }
+      }
+      for (final ({Vector2 pos, double landInSec}) spn
+          in _spawningGhostsWithEta()) {
+        if (spn.landInSec > 0.75) continue;
+        final double gdx = _wrappedDxBlocks(pacWx, spn.pos.x, bw);
+        final double gdy = (spn.pos.y - pacWy) / bw;
+        final double dBlocks = sqrt(gdx * gdx + gdy * gdy);
+        if (dBlocks < nearestDangerDist) {
+          nearestDangerDist = dBlocks;
+        }
+        final double along = gdx * ux + gdy * uy;
+        final double perp = (gdx * nxAxis + gdy * nyAxis).abs();
+        if (along > 0.5 &&
+            along <= aheadRange &&
+            perp <= 1.35 &&
+            along < minGhostAhead) {
+          minGhostAhead = along;
+        }
       }
     }
     // On homing levels, when running down a corridor with no ghosts in any

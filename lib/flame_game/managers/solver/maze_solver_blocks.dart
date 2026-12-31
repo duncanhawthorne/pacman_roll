@@ -7,10 +7,8 @@ extension _MazeSolverBlocks on MazeSolver {
   void _updatePlannedBlocks({
     required SolverPacman pac,
     required (int, int) pacCell,
-    required List<SolverPellet> pellets,
-    required Map<(int, int), SolverPellet> pelletByCell,
-    required ({List<List<int>> dist, List<List<(int, int)?>> parent}) bfs,
-    required List<List<int>> ghostDist,
+    required ({Int32List dist, Int32List parent}) bfs,
+    required Int32List ghostDist,
     required List<SolverGhost> activeGhosts,
     required double ghostCenterX,
     required double ghostCenterY,
@@ -22,92 +20,129 @@ extension _MazeSolverBlocks on MazeSolver {
     required double speed,
     required double vxNorm,
     required double vyNorm,
-    required Set<(int, int)> trailSet,
+    required int trailStamp,
+    required bool hasTrail,
     required String macroPhase,
     required int topHalfMaxRow,
     required bool Function((int, int)) isNearCage,
     required bool Function((int, int)) cageCellSafeNow,
     required double Function((int, int)) phaseBonusForCell,
   }) {
-    _lockedBlockCells.removeWhere(
-      ((int, int) cell) =>
-          !pelletByCell.containsKey(cell) ||
-          bfs.dist[cell.$1][cell.$2] < 0 ||
-          ghostDist[cell.$1][cell.$2] < 4,
-    );
-    _secondaryBlockCells.removeWhere(
-      ((int, int) cell) =>
-          !pelletByCell.containsKey(cell) ||
-          bfs.dist[cell.$1][cell.$2] < 0 ||
-          ghostDist[cell.$1][cell.$2] < 4,
-    );
-    final bool pelletCollected = pellets.length != _lastPelletCountForBlock;
+    final int rows = _rows;
+    final int cols = _cols;
+    final Int32List bfsDist = bfs.dist;
+    final Int32List pelAt = _pelIndexAtCell;
+    _lockedBlockCells.removeWhere(((int, int) cell) {
+      final int idx = cell.$1 * cols + cell.$2;
+      return pelAt[idx] < 0 || bfsDist[idx] < 0 || ghostDist[idx] < 4;
+    });
+    _secondaryBlockCells.removeWhere(((int, int) cell) {
+      final int idx = cell.$1 * cols + cell.$2;
+      return pelAt[idx] < 0 || bfsDist[idx] < 0 || ghostDist[idx] < 4;
+    });
+    final int pelCount = _pelCount;
+    final bool pelletCollected = pelCount != _lastPelletCountForBlock;
     final bool shouldReplanBlock =
         pelletCollected ||
         (_lockedBlockCells.isEmpty && _secondaryBlockCells.isEmpty) ||
         (_elapsedSec - _lastBlockPlanSec) >= MazeSolver._blockReplanSec;
-    if (!shouldReplanBlock || pellets.isEmpty) return;
+    if (!shouldReplanBlock || pelCount == 0) return;
 
+    final int tBlk = MazeSolver.profilingEnabled
+        ? _profSw.elapsedMicroseconds
+        : 0;
     _lastBlockPlanSec = _elapsedSec;
-    _lastPelletCountForBlock = pellets.length;
-    // Scale planned sweep block size with remaining pellets:
-    // early game (many dots): 5..15 pellets; mid: 4..10; late: 3..6.
-    final int maxPlanLen = pellets.length >= 120
-        ? 15
-        : (pellets.length >= 50 ? 10 : 6);
-    final int maxPlanSteps = pellets.length >= 120
-        ? 22
-        : (pellets.length >= 50 ? 16 : 12);
-    final int minPlanLen = pellets.length >= 120
+    _lastPelletCountForBlock = pelCount;
+    final int maxPlanLen = pelCount >= 120 ? 15 : (pelCount >= 50 ? 10 : 6);
+    final int maxPlanSteps = pelCount >= 120 ? 22 : (pelCount >= 50 ? 16 : 12);
+    final int minPlanLen = pelCount >= 120
         ? 5
-        : (pellets.length >= 50 ? 4 : min(3, pellets.length));
-    final Set<(int, int)> prevPrimarySet = _lockedBlockCells.toSet();
-    final List<(double, double)> ghostGridPos = <(double, double)>[
-      for (final SolverGhost g in activeGhosts) _worldToGridFloat(g.position),
-    ];
+        : (pelCount >= 50 ? 4 : min(3, pelCount));
+
+    final int prevStamp = ++_blkPrevGen;
+    final bool hasPrevPrimary = _lockedBlockCells.isNotEmpty;
+    if (hasPrevPrimary) {
+      for (final (int, int) c in _lockedBlockCells) {
+        _blkPrevStamp[c.$1 * cols + c.$2] = prevStamp;
+      }
+    }
+
+    final bool useFlatGhosts =
+        _frameCacheActive && identical(activeGhosts, _frameDangerGhosts);
+    final int nActG = useFlatGhosts ? _fgDangerCount : activeGhosts.length;
+    final double invBw = 1.0 / bw;
+    final double halfColsOff = _adapter.layoutCols * 0.5 - 1.0;
+    final double halfRowsOff = _adapter.layoutRows * 0.5 - 1.0;
+    final Float64List gGridR;
+    final Float64List gGridC;
+    if (useFlatGhosts) {
+      gGridR = _fgDangerGr;
+      gGridC = _fgDangerGc;
+    } else {
+      gGridR = Float64List(nActG);
+      gGridC = Float64List(nActG);
+      for (int i = 0; i < nActG; i++) {
+        final Vector2 gp = activeGhosts[i].position;
+        gGridC[i] = gp.x * invBw + halfColsOff;
+        gGridR[i] = gp.y * invBw + halfRowsOff;
+      }
+    }
+
+    final bool isHoming = _adapter.homingGhosts;
+    final bool airlockActive = isHoming && _homingAirlockActive;
+    final bool spawnGate =
+        isHoming &&
+        _adapter.ghostSpawnTimerLength >= 2 &&
+        _timeToNextHomingSpawnSec <= 0.85;
+    final int midR = rows ~/ 2;
+    final double boardW = cols * bw;
+    final double pacWx = pac.position.x;
+    final double pacWy = pac.position.y;
+    final Uint8List passFlat = _passableFlat;
     final List<(double, List<(int, int)>)> candidates =
         <(double, List<(int, int)>)>[];
 
-    for (final MapEntry<(int, int), SolverPellet> entry
-        in pelletByCell.entries) {
-      final (int, int) seed = entry.key;
-      final int seedDist = bfs.dist[seed.$1][seed.$2];
-      final int midR = _rows ~/ 2;
+    for (int u = 0; u < _pelUniqueCount; u++) {
+      final int pi = _pelUniqueIdx[u];
+      final int seedR = _pelRow[pi];
+      final int seedC = _pelCol[pi];
+      final int seedIdx = _pelCellIdx[pi];
+      final (int, int) seed = (seedR, seedC);
+      final int seedDist = bfsDist[seedIdx];
       final bool inTargetHalf =
           (macroPhase == 'top' &&
-              seed.$1 <= topHalfMaxRow &&
+              seedR <= topHalfMaxRow &&
               (!isNearCage(seed) || cageCellSafeNow(seed))) ||
           (macroPhase == 'bot' &&
-              seed.$1 >
-                  ((_adapter.homingGhosts && _homingAirlockActive)
-                      ? midR - 1
-                      : topHalfMaxRow) &&
+              seedR > (airlockActive ? midR - 1 : topHalfMaxRow) &&
               !isNearCage(seed));
-      if (_adapter.homingGhosts && _homingAirlockActive && !inTargetHalf) {
+      if (airlockActive && !inTargetHalf) {
         continue;
       }
-      final int maxSeedDist = inTargetHalf
-          ? ((_adapter.homingGhosts && _homingAirlockActive) ? 60 : 28)
-          : 14;
+      final int maxSeedDist = inTargetHalf ? (airlockActive ? 60 : 28) : 14;
       if (seedDist < 0 || seedDist > maxSeedDist) continue;
-      final int seedGd = ghostDist[seed.$1][seed.$2];
+      final int seedGd = ghostDist[seedIdx];
       if (seedGd < 5) continue;
 
-      final double seedAbove = activeGhosts.isEmpty
+      final double seedWx = _pelWorldX[pi];
+      final double seedWy = _pelWorldY[pi];
+      final double seedAbove = nActG == 0
           ? 4.0
-          : -(((entry.value.position.x - ghostCenterX) / bw) * curGx +
-                ((entry.value.position.y - ghostCenterY) / bw) * curGy);
-      if (seedGd < 10 &&
-          seedAbove < 0 &&
-          !(_adapter.homingGhosts && _homingAirlockActive)) {
+          : -(((seedWx - ghostCenterX) * invBw) * curGx +
+                ((seedWy - ghostCenterY) * invBw) * curGy);
+      if (seedGd < 10 && seedAbove < 0 && !airlockActive) {
         continue;
       }
 
-      // Greedily trace a single non-backtracking route from `seed`.
-      final Set<(int, int)> visited = <(int, int)>{seed};
+      // Greedily trace a single non-backtracking route from `seed` using flat
+      // visit stamps (zero Set<(int, int)> allocations).
+      final int visitStamp = ++_blkVisitGen;
+      _blkVisitStamp[seedIdx] = visitStamp;
       final List<(int, int)> routePellets = <(int, int)>[seed];
-      (int, int) cur = seed;
-      (int, int) prevDir = (0, 0);
+      int curR = seedR;
+      int curC = seedC;
+      int prevDr = 0;
+      int prevDc = 0;
       int stepsTaken = 0;
       int lastPelletStep = 0;
       int emptyStreak = 0;
@@ -115,57 +150,71 @@ extension _MazeSolverBlocks on MazeSolver {
       double sumAbove = seedAbove.clamp(-6.0, 6.0);
 
       while (routePellets.length < maxPlanLen && stepsTaken < maxPlanSteps) {
-        (int, int)? bestNext;
-        (int, int) bestDir = (0, 0);
+        int bestNr = -1;
+        int bestNc = -1;
+        int bestDr = 0;
+        int bestDc = 0;
         double bestNextScore = -1e9;
         double bestNextAbove = 0;
 
-        for (final (int dr, int dc) in MazeSolver._dirs) {
-          final int nr = cur.$1 + dr;
-          if (nr < 0 || nr >= _rows) continue;
-          final int nc = (cur.$2 + dc + _cols) % _cols;
-          if (!_passable[nr][nc]) continue;
-          final (int, int) next = (nr, nc);
-          if (visited.contains(next)) continue;
-          final int ngd = ghostDist[nr][nc];
+        for (int dir = 0; dir < 4; dir++) {
+          final int dr = dir == 0 ? -1 : (dir == 1 ? 1 : 0);
+          final int dc = dir == 2 ? -1 : (dir == 3 ? 1 : 0);
+          final int nr = curR + dr;
+          if (nr < 0 || nr >= rows) continue;
+          int nc = curC + dc;
+          if (nc < 0) {
+            nc = cols - 1;
+          } else if (nc >= cols) {
+            nc = 0;
+          }
+          final int nIdx = nr * cols + nc;
+          if (passFlat[nIdx] == 0) continue;
+          if (_blkVisitStamp[nIdx] == visitStamp) continue;
+          final int ngd = ghostDist[nIdx];
           if (ngd < 5) continue;
 
-          final Vector2 nPos = _cellToWorld(nr, nc);
-          final double nAbove = activeGhosts.isEmpty
+          final double nWx = (nc - halfColsOff) * bw;
+          final double nWy = (nr - halfRowsOff) * bw;
+          final double nAbove = nActG == 0
               ? 4.0
-              : -(((nPos.x - ghostCenterX) / bw) * curGx +
-                    ((nPos.y - ghostCenterY) / bw) * curGy);
+              : -(((nWx - ghostCenterX) * invBw) * curGx +
+                    ((nWy - ghostCenterY) * invBw) * curGy);
           if (ngd < 10 && nAbove < -1.0) continue;
 
-          final bool hasPellet = pelletByCell.containsKey(next);
+          final bool hasPellet = pelAt[nIdx] >= 0;
           double nScore = hasPellet ? 12.0 : 0.0;
-          if (prevDir != (0, 0)) {
-            if (prevDir == (dr, dc)) {
-              // In early game, strongly prefer long straightaways to whiz
-              // down at high speed and chomp pellets quickly.
+          if (prevDr != 0 || prevDc != 0) {
+            if (prevDr == dr && prevDc == dc) {
               nScore += earlyGame ? 9.0 : 3.5;
             } else {
-              // Prefer 90-degree wall-stop corners (solid wall directly ahead
-              // stops forward momentum cleanly) over mid-corridor side gaps.
-              final int beyondR = cur.$1 + prevDir.$1;
-              final int beyondC = (cur.$2 + prevDir.$2 + _cols) % _cols;
+              final int beyondR = curR + prevDr;
+              int beyondC = curC + prevDc;
+              if (beyondC < 0) {
+                beyondC += cols;
+              } else if (beyondC >= cols) {
+                beyondC -= cols;
+              }
               final bool isWallStop =
                   beyondR < 0 ||
-                  beyondR >= _rows ||
-                  !_passable[beyondR][beyondC];
+                  beyondR >= rows ||
+                  passFlat[beyondR * cols + beyondC] == 0;
               nScore += isWallStop ? 2.5 : -2.0;
             }
           }
-          // 1-step lookahead: reward stepping onto an empty cell if it leads
-          // directly into an unvisited pellet.
           if (!hasPellet) {
             bool leadsToPellet = false;
-            for (final (int dr2, int dc2) in MazeSolver._dirs) {
-              final int r2 = nr + dr2;
-              if (r2 < 0 || r2 >= _rows) continue;
-              final int c2 = (nc + dc2 + _cols) % _cols;
-              final (int, int) cell2 = (r2, c2);
-              if (!visited.contains(cell2) && pelletByCell.containsKey(cell2)) {
+            for (int d2 = 0; d2 < 4; d2++) {
+              final int r2 = nr + (d2 == 0 ? -1 : (d2 == 1 ? 1 : 0));
+              if (r2 < 0 || r2 >= rows) continue;
+              int c2 = nc + (d2 == 2 ? -1 : (d2 == 3 ? 1 : 0));
+              if (c2 < 0) {
+                c2 = cols - 1;
+              } else if (c2 >= cols) {
+                c2 = 0;
+              }
+              final int idx2 = r2 * cols + c2;
+              if (_blkVisitStamp[idx2] != visitStamp && pelAt[idx2] >= 0) {
                 leadsToPellet = true;
                 break;
               }
@@ -178,23 +227,29 @@ extension _MazeSolverBlocks on MazeSolver {
 
           if (nScore > bestNextScore) {
             bestNextScore = nScore;
-            bestNext = next;
-            bestDir = (dr, dc);
+            bestNr = nr;
+            bestNc = nc;
+            bestDr = dr;
+            bestDc = dc;
             bestNextAbove = nAbove;
           }
         }
 
-        if (bestNext == null) break;
-        if (prevDir != (0, 0) && bestDir != prevDir) {
+        if (bestNr < 0) break;
+        if ((prevDr != 0 || prevDc != 0) &&
+            (bestDr != prevDr || bestDc != prevDc)) {
           routeTurns++;
         }
-        visited.add(bestNext);
-        cur = bestNext;
-        prevDir = bestDir;
+        final int bestIdx = bestNr * cols + bestNc;
+        _blkVisitStamp[bestIdx] = visitStamp;
+        curR = bestNr;
+        curC = bestNc;
+        prevDr = bestDr;
+        prevDc = bestDc;
         stepsTaken++;
 
-        if (pelletByCell.containsKey(bestNext)) {
-          routePellets.add(bestNext);
+        if (pelAt[bestIdx] >= 0) {
+          routePellets.add((bestNr, bestNc));
           sumAbove += bestNextAbove.clamp(-6.0, 6.0);
           lastPelletStep = stepsTaken;
           emptyStreak = 0;
@@ -209,106 +264,99 @@ extension _MazeSolverBlocks on MazeSolver {
       final int routeLen = max(1, lastPelletStep);
       final double density = take / routeLen;
       final double avgAbove = sumAbove / take;
-      // Strongly favor nearby, dense, single-sweep routes when relatively safe.
       final double distWeight = pacGhostDist >= 6 ? 1.5 : 0.9;
       final double nearbyBonus = (pacGhostDist >= 6 && seedDist <= 7)
           ? 8.0
           : 0.0;
-      // Continuity bonus if this route overlaps the previous primary block.
-      final bool overlapsPrev =
-          prevPrimarySet.isNotEmpty &&
-          routePellets.any(prevPrimarySet.contains);
-      // Forward-heading & gravity-flow bonus: strongly prefer blocks ahead
-      // in Pacman's current velocity and/or downward gravity direction so
-      // Pacman flows smoothly into them instead of doubling back.
+      bool overlapsPrev = false;
+      if (hasPrevPrimary) {
+        for (int k = 0; k < take; k++) {
+          final (int, int) rc = routePellets[k];
+          if (_blkPrevStamp[rc.$1 * cols + rc.$2] == prevStamp) {
+            overlapsPrev = true;
+            break;
+          }
+        }
+      }
       double flowBonus = 0.0;
-      double fdx = entry.value.position.x - pac.position.x;
-      final double fdy = entry.value.position.y - pac.position.y;
-      final double boardW = _cols * bw;
+      double fdx = seedWx - pacWx;
+      final double fdy = seedWy - pacWy;
       if (fdx.abs() > boardW * 0.5) {
         fdx -= fdx.sign * boardW;
       }
-      final double fLen = sqrt(fdx * fdx + fdy * fdy);
-      if (fLen > 1e-4) {
-        final double fux = fdx / fLen;
-        final double fuy = fdy / fLen;
+      final double fLen2 = fdx * fdx + fdy * fdy;
+      if (fLen2 > 1e-8) {
+        final double invLen = 1.0 / sqrt(fLen2);
+        final double fux = fdx * invLen;
+        final double fuy = fdy * invLen;
         if (speed > 1.5) {
           final double align = fux * vxNorm + fuy * vyNorm;
-          flowBonus += align * (_adapter.homingGhosts ? 12.0 : 6.0);
-          if (_adapter.homingGhosts && align < -0.35) {
+          flowBonus += align * (isHoming ? 12.0 : 6.0);
+          if (isHoming && align < -0.35) {
             flowBonus += align * 10.0;
           }
         }
         flowBonus += (fux * curGx + fuy * curGy) * 4.5;
       }
-      // Gravity-compatible route bonus: check whether tilting gravity in
-      // this block's dominant sweep direction keeps nearby ghosts below.
       double sweepGravityBonus = 0.0;
-      if (activeGhosts.isNotEmpty && routePellets.length >= 2) {
-        final Vector2 pFirst = _cellToWorld(
-          routePellets.first.$1,
-          routePellets.first.$2,
-        );
-        final Vector2 pLast = _cellToWorld(
-          routePellets.last.$1,
-          routePellets.last.$2,
-        );
-        double sdx = pLast.x - pFirst.x;
-        final double sdy = pLast.y - pFirst.y;
-        if (sdx.abs() > boardW * 0.5) {
-          sdx -= sdx.sign * boardW;
+      if (nActG > 0 && take >= 2) {
+        final (int, int) pFirst = routePellets.first;
+        final (int, int) pLast = routePellets.last;
+        double sdx = (pLast.$2 - pFirst.$2).toDouble();
+        final double sdy = (pLast.$1 - pFirst.$1).toDouble();
+        if (sdx.abs() > cols * 0.5) {
+          sdx -= sdx.sign * cols;
         }
         if (sdx * sdx + sdy * sdy > 1e-4) {
           final double sweepAngle = atan2(-sdx, sdy);
-          final double sweepBelow = _computeBelowRatioAtGrid(
-            seed.$1.toDouble(),
-            seed.$2.toDouble(),
-            activeGhosts,
-            sweepAngle,
-          );
+          final double sGx = -sin(sweepAngle);
+          final double sGy = cos(sweepAngle);
+          double bW = 0.0;
+          double tW = 0.0;
+          for (int i = 0; i < nActG; i++) {
+            final double dx = gGridC[i] - seedC;
+            final double dy = gGridR[i] - seedR;
+            final double w = 1.0 / (1.0 + sqrt(dx * dx + dy * dy) * 0.25);
+            tW += w;
+            if (dx * sGx + dy * sGy > 0) bW += w;
+          }
+          final double sweepBelow = tW > 0 ? bW / tW : 1.0;
           sweepGravityBonus = (sweepBelow - 0.5) * 10.0;
         }
       }
-      // Early-game straightaway & corner-first bonus: clear hard outer
-      // corners and long straightaways while ghosts are few, leaving open
-      // multi-exit center corridors for the crowded late game.
       final double earlyStraightBonus = earlyGame
           ? (take - routeTurns * 2.5).clamp(0.0, 15.0) * 1.4
           : 0.0;
       final bool isOuterCorner =
-          seed.$1 <= 5 ||
-          seed.$1 >= _rows - 6 ||
-          seed.$2 <= 5 ||
-          seed.$2 >= _cols - 6;
+          seedR <= 5 || seedR >= rows - 6 || seedC <= 5 || seedC >= cols - 6;
       final double cornerFirstBonus = (earlyGame && isOuterCorner) ? 6.0 : 0.0;
-      // Homing-ghost trail-heat & spawn-clock pocket penalty: strongly
-      // discourage doubling back into our recent breadcrumb wake or diving
-      // into a tight pocket right before a homing spawn tick.
       double trailHeatPenalty = 0.0;
-      if (trailSet.isNotEmpty) {
-        if (trailSet.contains(seed)) {
+      if (hasTrail) {
+        if (_trailStampBuf[seedIdx] == trailStamp) {
           trailHeatPenalty += 20.0;
         }
         int trailHits = 0;
-        for (final (int, int) rc in routePellets) {
-          if (trailSet.contains(rc)) trailHits++;
+        for (int k = 0; k < take; k++) {
+          final (int, int) rc = routePellets[k];
+          if (_trailStampBuf[rc.$1 * cols + rc.$2] == trailStamp) {
+            trailHits++;
+          }
         }
         trailHeatPenalty += trailHits * 4.0;
       }
-      if (_adapter.homingGhosts &&
-          _adapter.ghostSpawnTimerLength >= 2 &&
-          _timeToNextHomingSpawnSec <= 0.85 &&
+      if (spawnGate &&
           seedDist >= 2 &&
-          (_cellDegree[seed.$1][seed.$2] <= 2 || isNearCage(seed))) {
+          (_cellDegree[seedR][seedC] <= 2 || isNearCage(seed))) {
         trailHeatPenalty += 18.0;
       }
-      // Corridor ghost-train congestion penalty: penalize sweeping into a
-      // corridor packed with multiple ghosts rolling along or near the block.
       double trainPenalty = 0.0;
-      if (ghostGridPos.isNotEmpty) {
+      if (nActG > 0) {
         int corridorGhosts = 0;
-        for (final (double gr, double gc) in ghostGridPos) {
-          for (final (int, int) rc in routePellets) {
+        for (int i = 0; i < nActG; i++) {
+          final double gr = gGridR[i];
+          final double gc = gGridC[i];
+          for (int k = 0; k < take; k++) {
+            final (int, int) rc = routePellets[k];
             final double dr = gr - rc.$1;
             if (dr.abs() > 4.5) continue;
             final double dc = _wrappedDc(gc - rc.$2);
@@ -336,9 +384,7 @@ extension _MazeSolverBlocks on MazeSolver {
           trailHeatPenalty -
           trainPenalty +
           (overlapsPrev
-              ? ((_adapter.homingGhosts && _homingAirlockActive)
-                    ? 26.0
-                    : (seedDist <= 8 ? 14.0 : 6.0))
+              ? (airlockActive ? 26.0 : (seedDist <= 8 ? 14.0 : 6.0))
               : 0.0);
       candidates.add((blockScore, routePellets));
     }
@@ -353,12 +399,21 @@ extension _MazeSolverBlocks on MazeSolver {
       final double primaryScore = candidates.first.$1;
       _lockedBlockCells.addAll(candidates.first.$2);
       _primaryBlockWeight = 20.0;
-      final Set<(int, int)> primarySet = _lockedBlockCells.toSet();
-      // Pick the best non-overlapping secondary sweep block so Pacman can
-      // gravitate toward either block without reversing and alternating.
+      final int pStamp = ++_blkPrevGen;
+      for (final (int, int) c in _lockedBlockCells) {
+        _blkPrevStamp[c.$1 * cols + c.$2] = pStamp;
+      }
       for (int i = 1; i < candidates.length; i++) {
         final List<(int, int)> candCells = candidates[i].$2;
-        if (candCells.any(primarySet.contains)) continue;
+        bool overlaps = false;
+        for (int k = 0; k < candCells.length; k++) {
+          final (int, int) c = candCells[k];
+          if (_blkPrevStamp[c.$1 * cols + c.$2] == pStamp) {
+            overlaps = true;
+            break;
+          }
+        }
+        if (overlaps) continue;
         _secondaryBlockCells.addAll(candCells);
         final double gap = (primaryScore - candidates[i].$1).clamp(0.0, 20.0);
         _secondaryBlockWeight = (18.0 - gap * 0.3).clamp(12.0, 18.0);
@@ -366,79 +421,100 @@ extension _MazeSolverBlocks on MazeSolver {
       }
     }
 
-    // Always maintain an ordered plan of up to 10 pellets: if the initial
-    // contiguous line has fewer than min(10, pellets.length) pellets (or no
-    // contiguous line met minPlanLen), chain disconnected follow-up lines
-    // starting from the nearest remaining pellet to the end of the plan.
-    final int targetPlanLen = min(10, pellets.length);
+    final int targetPlanLen = min(10, pelCount);
     if (_lockedBlockCells.length < targetPlanLen) {
-      final Set<(int, int)> planned = _lockedBlockCells.toSet();
+      final int planStamp = ++_blkPrevGen;
+      for (final (int, int) c in _lockedBlockCells) {
+        _blkPrevStamp[c.$1 * cols + c.$2] = planStamp;
+      }
       while (_lockedBlockCells.length < targetPlanLen) {
         final (int, int) anchor = _lockedBlockCells.isNotEmpty
             ? _lockedBlockCells.last
             : pacCell;
-        (int, int)? nextSeed;
+        int nextSeedR = -1;
+        int nextSeedC = -1;
         double bestSeedCost = double.infinity;
-        for (final (int, int) cell in pelletByCell.keys) {
-          if (planned.contains(cell)) continue;
-          final int dr = (cell.$1 - anchor.$1).abs();
-          int dc = (cell.$2 - anchor.$2).abs();
-          if (dc > _cols ~/ 2) dc = _cols - dc;
-          final int gd = ghostDist[cell.$1][cell.$2];
+        for (int u = 0; u < _pelUniqueCount; u++) {
+          final int pi = _pelUniqueIdx[u];
+          final int cIdx = _pelCellIdx[pi];
+          if (_blkPrevStamp[cIdx] == planStamp) continue;
+          final int r = _pelRow[pi];
+          final int c = _pelCol[pi];
+          final int dr = (r - anchor.$1).abs();
+          int dc = (c - anchor.$2).abs();
+          if (dc > cols ~/ 2) dc = cols - dc;
+          final int gd = ghostDist[cIdx];
           double cost = (dr + dc).toDouble() + (gd < 4 ? 12.0 : 0.0);
-          if (_adapter.homingGhosts) {
-            cost -= phaseBonusForCell(cell) * 0.7;
+          if (isHoming) {
+            cost -= phaseBonusForCell((r, c)) * 0.7;
           }
           if (cost < bestSeedCost) {
             bestSeedCost = cost;
-            nextSeed = cell;
+            nextSeedR = r;
+            nextSeedC = c;
           }
         }
-        if (nextSeed == null) break;
+        if (nextSeedR < 0) break;
 
-        // Greedily extend a contiguous sub-line from `nextSeed`.
-        (int, int) cur = nextSeed;
-        (int, int) prevDir = (0, 0);
-        _lockedBlockCells.add(cur);
-        planned.add(cur);
-        final Set<(int, int)> subVisited = <(int, int)>{cur};
+        int curR = nextSeedR;
+        int curC = nextSeedC;
+        int prevDr = 0;
+        int prevDc = 0;
+        final int seedIdx = curR * cols + curC;
+        _lockedBlockCells.add((curR, curC));
+        _blkPrevStamp[seedIdx] = planStamp;
+        final int subStamp = ++_blkVisitGen;
+        _blkVisitStamp[seedIdx] = subStamp;
         int emptyStreak = 0;
         int subSteps = 0;
         while (_lockedBlockCells.length < targetPlanLen && subSteps < 14) {
-          (int, int)? bestNext;
-          (int, int) bestDir = (0, 0);
+          int bestNr = -1;
+          int bestNc = -1;
+          int bestDr = 0;
+          int bestDc = 0;
           double bestScore = -1e9;
-          for (final (int dr, int dc) in MazeSolver._dirs) {
-            final int nr = cur.$1 + dr;
-            if (nr < 0 || nr >= _rows) continue;
-            final int nc = (cur.$2 + dc + _cols) % _cols;
-            if (!_passable[nr][nc]) continue;
-            final (int, int) next = (nr, nc);
-            if (subVisited.contains(next)) continue;
+          for (int dir = 0; dir < 4; dir++) {
+            final int dr = dir == 0 ? -1 : (dir == 1 ? 1 : 0);
+            final int dc = dir == 2 ? -1 : (dir == 3 ? 1 : 0);
+            final int nr = curR + dr;
+            if (nr < 0 || nr >= rows) continue;
+            int nc = curC + dc;
+            if (nc < 0) {
+              nc = cols - 1;
+            } else if (nc >= cols) {
+              nc = 0;
+            }
+            final int nIdx = nr * cols + nc;
+            if (passFlat[nIdx] == 0) continue;
+            if (_blkVisitStamp[nIdx] == subStamp) continue;
             final bool hasNewPellet =
-                pelletByCell.containsKey(next) && !planned.contains(next);
+                pelAt[nIdx] >= 0 && _blkPrevStamp[nIdx] != planStamp;
             double s = hasNewPellet ? 12.0 : 0.0;
-            if (prevDir != (0, 0) && prevDir == (dr, dc)) {
+            if ((prevDr != 0 || prevDc != 0) && prevDr == dr && prevDc == dc) {
               s += 3.5;
             }
-            if (ghostDist[nr][nc] < 4) {
+            if (ghostDist[nIdx] < 4) {
               s -= 6.0;
             }
             if (s > bestScore) {
               bestScore = s;
-              bestNext = next;
-              bestDir = (dr, dc);
+              bestNr = nr;
+              bestNc = nc;
+              bestDr = dr;
+              bestDc = dc;
             }
           }
-          if (bestNext == null) break;
-          subVisited.add(bestNext);
-          cur = bestNext;
-          prevDir = bestDir;
+          if (bestNr < 0) break;
+          final int bestIdx = bestNr * cols + bestNc;
+          _blkVisitStamp[bestIdx] = subStamp;
+          curR = bestNr;
+          curC = bestNc;
+          prevDr = bestDr;
+          prevDc = bestDc;
           subSteps++;
-          if (pelletByCell.containsKey(bestNext) &&
-              !planned.contains(bestNext)) {
-            _lockedBlockCells.add(bestNext);
-            planned.add(bestNext);
+          if (pelAt[bestIdx] >= 0 && _blkPrevStamp[bestIdx] != planStamp) {
+            _lockedBlockCells.add((bestNr, bestNc));
+            _blkPrevStamp[bestIdx] = planStamp;
             emptyStreak = 0;
           } else {
             emptyStreak++;
@@ -447,8 +523,13 @@ extension _MazeSolverBlocks on MazeSolver {
         }
       }
       _primaryBlockWeight = 20.0;
-      // Remove any overlap from secondary block if chained pellets entered it.
-      _secondaryBlockCells.removeWhere(planned.contains);
+      _secondaryBlockCells.removeWhere(
+        ((int, int) c) => _blkPrevStamp[c.$1 * cols + c.$2] == planStamp,
+      );
+    }
+    if (MazeSolver.profilingEnabled) {
+      _profBlocksReplans++;
+      _profBlocksUs += _profSw.elapsedMicroseconds - tBlk;
     }
   }
 }

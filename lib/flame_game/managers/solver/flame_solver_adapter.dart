@@ -10,6 +10,7 @@ import '../../custom_game.dart';
 import '../../custom_world.dart';
 import '../../maze/maze.dart';
 import '../../maze/mini_test_mazes.dart';
+import '../maze_solver.dart';
 import 'solver_world_adapter.dart';
 
 /// Adapts the live Flame [CustomGame] / [CustomWorld] to the shared pure-Dart
@@ -142,6 +143,9 @@ class FlameSolverAdapter implements SolverWorldAdapter {
 
   @override
   void logLine(String message) {
+    if (MazeSolver.profilingEnabled && !message.startsWith('[SLV PROF')) {
+      return;
+    }
     final List<String>? sink = logCaptureBuffer;
     if (sink != null) {
       sink.add(message);
