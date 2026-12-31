@@ -59,7 +59,7 @@ extension _MazeSolverSeek on MazeSolver {
     // so Pacman brakes well before reaching a ghost further down a long
     // corridor (at spd=18, stopping + rotation lead needs ~15 cells).
     final double bw = _adapter.blockWidth;
-    final double aheadRange = max(8.5, vDotU * 0.85 + 2.0).clamp(8.5, 18.0);
+    final double aheadRange = max(10.5, vDotU * 0.95 + 3.0).clamp(10.5, 18.0);
     double minGhostAhead = 99.0;
     for (final SolverGhost g in _adapter.ghosts) {
       if (!g.isDangerous) {

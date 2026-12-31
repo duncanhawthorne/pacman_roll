@@ -1113,7 +1113,6 @@ extension _MazeSolverMicro on MazeSolver {
         _lastSeekMinSep = r.minSep;
         _lastNextBelowPct = (r.nextSeekBelowRatio * 100).round();
         final int remCount = _adapter.pelletsRemaining;
-        final bool finalFinish = remCount <= 3;
         final bool endgame = remCount <= 10;
         final bool currentlyRepositioning = _mode == _SolverMode.reposition;
         // If the only close hazard is a flying/spawning ghost that seekAngle
@@ -1125,13 +1124,11 @@ extension _MazeSolverMicro on MazeSolver {
           _sweepElapsed += dt;
           final double speedMargin = _lastSpeedBlocksPerSec * 0.22;
           final double closeThresh = gSteps >= 7
-              ? 1.5
-              : (endgame ? (2.4 + speedMargin) : (2.6 + speedMargin));
+              ? (1.5 + max(0.0, _lastSpeedBlocksPerSec - 5.0) * 0.20)
+              : (2.6 + speedMargin);
           final bool dangerClose =
               !spawningAlreadyCleared &&
-              (finalFinish
-                  ? (gSteps <= 2 || r.minSep < 1.6)
-                  : (gSteps <= 4 || r.minSep < closeThresh));
+              (gSteps <= 4 || r.minSep < closeThresh);
           final bool ghostsAboveDanger =
               !endgame &&
               !hungry &&
@@ -1189,13 +1186,11 @@ extension _MazeSolverMicro on MazeSolver {
           _repositionElapsed += dt;
           final bool clearlySafe =
               spawningAlreadyCleared ||
-              (finalFinish
-                  ? (r.minSep >= 2.0 && gSteps >= 3)
-                  : (endgame
-                        ? (r.minSep >= 3.2 && gSteps >= 4)
-                        : (_lastMacroPhase == 'open'
-                              ? (r.minSep >= 3.2 && gSteps >= 5)
-                              : (r.minSep >= 3.8 && gSteps >= 5))));
+              (endgame
+                  ? (r.minSep >= 3.4 && gSteps >= 5)
+                  : (_lastMacroPhase == 'open'
+                        ? (r.minSep >= 3.2 && gSteps >= 5)
+                        : (r.minSep >= 3.8 && gSteps >= 5)));
           final bool safeBelow =
               r.minSep >= 3.8 && gSteps >= 5 && r.combinedBelowRatio >= 0.55;
           // Exit REPOSITION swiftly on homing levels (and when hungry) so
