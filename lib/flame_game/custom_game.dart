@@ -162,9 +162,37 @@ class CustomGame extends Forge2DGame<CustomWorld>
   Random? _deterministicDtRng;
   int? _pendingDeterministicSeed;
 
+  /// When true, ignores Flame's rAF `update(dt)` ticks (while still rendering
+  /// the live canvas!) so `SolverFastRunnerDialog` drives all physics steps
+  /// deterministically via [fastRunnerStep].
+  bool fastRunnerActive = false;
+  bool _fastRunnerStepping = false;
+
+  /// Advances a single deterministic frame while [fastRunnerActive] is true.
+  void fastRunnerStep(double dt) {
+    _fastRunnerStepping = true;
+    try {
+      update(dt);
+    } finally {
+      _fastRunnerStepping = false;
+    }
+  }
+
+  int _worldResetCount = 0;
+
+  /// Number of non-firstRun `world.reset()` cycles executed since startup.
+  /// Box2D v3 reuses destroyed body slots via a LIFO free-list, so odd vs even
+  /// reset counts flip the 4 starting character body slots (`[D,C,B,A]` vs
+  /// `[A,B,C,D]`). Both `live_game_test.dart` (first seed) and live Chrome
+  /// (clicking Play after startup) start with an odd count (`1`).
+  int get worldResetCount => _worldResetCount;
+
   /// Arms the global [random] and per-frame `dt` jitter RNGs with [seed]
   /// (defaults to `kDeterministicSeedOverride ?? 1000 + level.number * 100`).
   int armDeterministicRun({int? seed}) {
+    if (seed != null) {
+      _pendingDeterministicSeed = seed;
+    }
     final int resolved =
         seed ??
         _pendingDeterministicSeed ??
@@ -187,6 +215,9 @@ class CustomGame extends Forge2DGame<CustomWorld>
 
   @override
   void update(double dt) {
+    if (fastRunnerActive && !_fastRunnerStepping) {
+      return;
+    }
     final bool fastSteppable =
         playState == PlayState.gaming || playState == PlayState.flourish;
     if (!kFastSimEnabled ||
@@ -323,6 +354,7 @@ class CustomGame extends Forge2DGame<CustomWorld>
     }
     if (!firstRun) {
       await world.loaded;
+      _worldResetCount++;
       await world.reset();
     }
     if (showStartDialog) {

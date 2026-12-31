@@ -13,6 +13,7 @@ import '../game_screen.dart';
 import '../managers/maze_solver.dart';
 import '../maze/maze.dart';
 import '../maze/mini_test_mazes.dart';
+import 'solver_fast_runner_dialog.dart';
 
 /// This dialog is shown before starting the game.
 
@@ -33,36 +34,47 @@ class LevelChooseDialog extends StatelessWidget {
         rotatedTitle(),
         ...<Widget>[levelSelector(context, game), mazeSelector(context, game)],
         bottomRowWidget(
-          children: game.lifecycle.stopwatchStarted
-              ? <Widget>[
-                  TextButton(
-                    style: buttonStyle(borderColor: Palette.warning.color),
-                    onPressed: () {
-                      game.overlays.remove(GameScreen.startDialogKey);
-                      game
-                        ..resetAndStart()
-                        ..playState = PlayState.gaming;
-                    },
-                    child: const Text('Reset', style: textStyleBody),
-                  ),
-                  TextButton(
-                    style: buttonStyle(),
-                    onPressed: () {
-                      game.overlays.remove(GameScreen.startDialogKey);
-                    },
-                    child: const Text('Resume', style: textStyleBody),
-                  ),
-                ]
-              : <Widget>[
-                  TextButton(
-                    style: buttonStyle(),
-                    onPressed: () {
-                      game.overlays.remove(GameScreen.startDialogKey);
-                      game.playState = PlayState.gaming;
-                    },
-                    child: const Text('Play', style: textStyleBody),
-                  ),
-                ],
+          children: <Widget>[
+            if (MazeSolver.enabled)
+              TextButton(
+                style: buttonStyle(borderColor: Palette.warning.color),
+                onPressed: () {
+                  showDialog<void>(
+                    context: context,
+                    barrierDismissible: false,
+                    builder: (_) => SolverFastRunnerDialog(game: game),
+                  );
+                },
+                child: const Text('Fast Test', style: textStyleBody),
+              ),
+            if (game.lifecycle.stopwatchStarted) ...<Widget>[
+              TextButton(
+                style: buttonStyle(borderColor: Palette.warning.color),
+                onPressed: () {
+                  game.overlays.remove(GameScreen.startDialogKey);
+                  game
+                    ..resetAndStart()
+                    ..playState = PlayState.gaming;
+                },
+                child: const Text('Reset', style: textStyleBody),
+              ),
+              TextButton(
+                style: buttonStyle(),
+                onPressed: () {
+                  game.overlays.remove(GameScreen.startDialogKey);
+                },
+                child: const Text('Resume', style: textStyleBody),
+              ),
+            ] else
+              TextButton(
+                style: buttonStyle(),
+                onPressed: () {
+                  game.overlays.remove(GameScreen.startDialogKey);
+                  game.playState = PlayState.gaming;
+                },
+                child: const Text('Play', style: textStyleBody),
+              ),
+          ],
         ),
       ],
     );
