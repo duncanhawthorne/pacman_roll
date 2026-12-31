@@ -17,7 +17,7 @@ extension _MazeSolverMacro on MazeSolver {
     List<List<int>> ghostDist,
     int ghostCount,
   ) {
-    final List<SolverPellet> pellets = _adapter.pellets;
+    final List<SolverPellet> pellets = _currentPellets();
     if (pellets.isEmpty) return null;
 
     ({List<List<int>> dist, List<List<(int, int)?>> parent}) bfs = _runBfs(
@@ -114,8 +114,10 @@ extension _MazeSolverMacro on MazeSolver {
 
     if (_adapter.useScriptedOpening) {
       _advanceOpeningRoute(pacCell, pelletByCell, midC, isNearCage);
+      final double maxOpenSec = _adapter.homingGhosts ? 14.0 : 35.0;
       if (topRem == 0 ||
-          _elapsedSec > 35.0 ||
+          _elapsedSec > maxOpenSec ||
+          (_adapter.homingGhosts && ghostCount >= 9) ||
           (pacCell.$1 > topHalfMaxRow + 2 && _elapsedSec > 12.0)) {
         _openingWaypointIdx = _activeOpeningRoute.length;
       }
@@ -171,30 +173,47 @@ extension _MazeSolverMacro on MazeSolver {
         final double hungerSec = _elapsedSec - _lastPelletEatSec;
         final bool inTargetHalfNow = activeIsTop
             ? pacCell.$1 <= topHalfMaxRow + 2
-            : pacCell.$1 >= midR - 2;
+            : pacCell.$1 >= midR + 2;
+        if (inTargetHalfNow) {
+          _homingReachedActiveHalf = true;
+        }
         final bool congestedSwitch =
-            inTargetHalfNow &&
-            activeRem > 6 &&
-            sinceSwitch >= 6.5 &&
-            ((activeG >= 5 && activeG >= otherG + 2) ||
-                activeG >= 6 ||
-                (hungerSec >= 3.5 && activeG >= 4));
-        final bool pushedIntoOtherHalf =
             sinceSwitch >= 6.0 &&
+            ((inTargetHalfNow &&
+                    activeRem > 6 &&
+                    activeG >= 7 &&
+                    activeG >= otherG + 3) ||
+                (inTargetHalfNow &&
+                    activeRem > 6 &&
+                    hungerSec >= 1.5 &&
+                    activeG >= 5 &&
+                    activeG >= otherG + 2) ||
+                (inTargetHalfNow &&
+                    hungerSec >= 3.0 &&
+                    activeG >= 4 &&
+                    activeG >= otherG + 2) ||
+                (hungerSec >= 4.0 && activeG >= 6 && activeG >= otherG + 3));
+        final bool pushedIntoOtherHalf =
+            _homingReachedActiveHalf &&
+            sinceSwitch >= 4.0 &&
             ((activeIsTop &&
-                    pacCell.$1 >= midR + 3 &&
+                    pacCell.$1 >= midR + 1 &&
                     botGhosts <= topGhosts) ||
                 (!activeIsTop &&
-                    pacCell.$1 <= topHalfMaxRow &&
+                    pacCell.$1 <= topHalfMaxRow + 2 &&
                     topGhosts <= botGhosts));
         if (congestedSwitch || pushedIntoOtherHalf) {
           _homingActiveHalf = activeIsTop ? 'bot' : 'top';
           _homingHalfSwitchSec = _elapsedSec;
+          _homingReachedActiveHalf = pushedIntoOtherHalf;
           switchReason = congestedSwitch ? 'congested' : 'pushed';
         }
       }
       if (_homingActiveHalf != prevHalf) {
         _homingHalfSwitchCount++;
+        _lockedBlockCells.clear();
+        _secondaryBlockCells.clear();
+        _lastBlockPlanSec = -10.0;
         _adapter.logLine(
           '[SLV EVT=HALF L${_adapter.levelNumber} t=${_adapter.stopwatchSec.toStringAsFixed(1)}s] '
           '$prevHalf->$_homingActiveHalf($switchReason) '
@@ -286,7 +305,10 @@ extension _MazeSolverMacro on MazeSolver {
     double phaseBonusForCell((int, int) cell) {
       // Once inside a cage pocket and not immediately threatened, commit to
       // clearing all remaining dots on that side in one sweep.
-      if (inCagePocketNow &&
+      if (!(_adapter.homingGhosts &&
+              _homingAirlockActive &&
+              _homingSameHalfGhosts >= 5) &&
+          inCagePocketNow &&
           isNearCage(cell) &&
           (cell.$2 < midC) == (pacCell.$2 < midC)) {
         return 48.0;
@@ -294,6 +316,10 @@ extension _MazeSolverMacro on MazeSolver {
       // If currently above the cage and a side's pocket is safe, proactively
       // clear it at any stage of the game rather than saving it for the end.
       if (macroPhase != 'open' &&
+          !(_adapter.homingGhosts &&
+              (_homingAirlockActive ||
+                  macroPhase == 'bot' ||
+                  _homingSameHalfGhosts >= 4)) &&
           aboveCageNow &&
           isNearCage(cell) &&
           cageCellSafeNow(cell)) {
@@ -350,9 +376,16 @@ extension _MazeSolverMacro on MazeSolver {
         }
         // When intentionally switching to top half on a homing level, commit
         // decisively to crossing via airlock instead of ping-ponging back for
-        // local bottom-half alcoves.
+        // local bottom-half alcoves — except grab safe pellets right next to
+        // Pacman (<= 5 cells) so we don't leave stragglers right behind us.
         if (_adapter.homingGhosts && _homingAirlockActive) {
-          return cell.$1 <= topHalfMaxRow ? 42.0 : -40.0;
+          if (cell.$1 <= topHalfMaxRow) return 70.0;
+          if (_homingSameHalfGhosts <= 4) {
+            final int md =
+                (cell.$1 - pacCell.$1).abs() + (cell.$2 - pacCell.$2).abs();
+            if (md <= 4 && ghostDist[cell.$1][cell.$2] >= 5) return 25.0;
+          }
+          return -90.0;
         }
         // When Pacman is already in the bottom half (e.g. pushed down by
         // evasion), don't starve trying to climb back through a wall of ghosts
@@ -367,6 +400,15 @@ extension _MazeSolverMacro on MazeSolver {
         return cell.$1 <= topHalfMaxRow ? 32.0 : -45.0;
       }
       if (macroPhase == 'bot') {
+        if (_adapter.homingGhosts && _homingAirlockActive) {
+          if (cell.$1 > topHalfMaxRow) return 70.0;
+          if (_homingSameHalfGhosts <= 4) {
+            final int md =
+                (cell.$1 - pacCell.$1).abs() + (cell.$2 - pacCell.$2).abs();
+            if (md <= 4 && ghostDist[cell.$1][cell.$2] >= 5) return 25.0;
+          }
+          return -90.0;
+        }
         if (isNearCage(cell)) {
           return (_adapter.homingGhosts || cageCellSafeNow(cell)) ? 8.0 : -24.0;
         }
@@ -469,7 +511,11 @@ extension _MazeSolverMacro on MazeSolver {
       double? nextLegAngle,
       bool wallStopTurn,
     })?
-    pickBest(List<List<int>> dist, List<List<(int, int)?>> parent) {
+    pickBest(
+      List<List<int>> dist,
+      List<List<(int, int)?>> parent, {
+      bool airlockDestOnly = false,
+    }) {
       (int, int)? bestCell;
       (int, int)? bestWp;
       bool bestIsSuper = false;
@@ -498,6 +544,12 @@ extension _MazeSolverMacro on MazeSolver {
       for (final SolverPellet p in pellets) {
         final (int, int) rc = _worldToCell(p.position);
         final (int, int) c = _nearestPassable(rc.$1, rc.$2);
+        if (airlockDestOnly) {
+          final bool inDestHalf = macroPhase == 'top'
+              ? c.$1 <= topHalfMaxRow
+              : c.$1 > topHalfMaxRow;
+          if (!inDestHalf) continue;
+        }
         final int d = dist[c.$1][c.$2];
         if (d < 0) continue;
 
@@ -652,6 +704,10 @@ extension _MazeSolverMacro on MazeSolver {
       );
     }
 
+    final bool forceAirlockDest =
+        _adapter.homingGhosts &&
+        _homingAirlockActive &&
+        _homingSameHalfGhosts >= 5;
     ({
       (int, int) target,
       (int, int) waypoint,
@@ -661,10 +717,10 @@ extension _MazeSolverMacro on MazeSolver {
       double? nextLegAngle,
       bool wallStopTurn,
     })?
-    res = pickBest(bfs.dist, bfs.parent);
+    res = pickBest(bfs.dist, bfs.parent, airlockDestOnly: forceAirlockDest);
     if (res == null) {
       bfs = _runBfs(pacCell, ghostDist, minSafeGhostDist: 1);
-      res = pickBest(bfs.dist, bfs.parent);
+      res = pickBest(bfs.dist, bfs.parent, airlockDestOnly: forceAirlockDest);
     }
     if (res == null) {
       bfs = _runBfs(pacCell, ghostDist, minSafeGhostDist: -1);

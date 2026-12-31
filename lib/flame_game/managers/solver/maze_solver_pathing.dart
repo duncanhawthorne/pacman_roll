@@ -12,23 +12,30 @@ extension _MazeSolverPathing on MazeSolver {
     List<List<int>> ghostDist, {
     required int minSafeGhostDist,
   }) {
+    final int cols = _cols;
+    final int rows = _rows;
     final List<List<int>> dist = List<List<int>>.generate(
-      _rows,
-      (_) => List<int>.filled(_cols, -1),
-    );
-    final List<List<double>> moveCost = List<List<double>>.generate(
-      _rows,
-      (_) => List<double>.filled(_cols, double.infinity),
+      rows,
+      (_) => List<int>.filled(cols, -1),
     );
     final List<List<(int, int)?>> parent = List<List<(int, int)?>>.generate(
-      _rows,
-      (_) => List<(int, int)?>.filled(_cols, null),
+      rows,
+      (_) => List<(int, int)?>.filled(cols, null),
     );
+    final Float64List moveCost = _bfsMoveCost;
+    moveCost.fillRange(0, moveCost.length, double.infinity);
+    final Uint8List inQueue = _bfsInQueue;
+    inQueue.fillRange(0, inQueue.length, 0);
+    final Int32List q = _bfsQueue;
+    final int qCap = q.length;
+    int qHead = 0;
+    int qTail = 0;
 
-    final Queue<(int, int)> q = Queue<(int, int)>();
+    final int startIdx = start.$1 * cols + start.$2;
     dist[start.$1][start.$2] = 0;
-    moveCost[start.$1][start.$2] = 0.0;
-    q.add(start);
+    moveCost[startIdx] = 0.0;
+    inQueue[startIdx] = 1;
+    q[qTail++] = startIdx;
 
     final (int, int)? forbiddenSpawn =
         (_adapter.multipleSpawningGhosts && !_adapter.homingGhosts)
@@ -41,14 +48,14 @@ extension _MazeSolverPathing on MazeSolver {
     // On homing levels, never step back INTO any cell where a flying ghost is
     // currently about to land (even if `ghostDist` withheld it to avoid
     // blinding forward routing from `start`).
-    final Set<(int, int)> flyingLandingCells = <(int, int)>{};
+    final Set<int> flyingLandingIdx = <int>{};
     if (_adapter.homingGhosts && minSafeGhostDist >= 0) {
       for (final ({Vector2 pos, double landInSec}) spn
           in _spawningGhostsWithEta()) {
         final (int sr, int sc) = _worldToCell(spn.pos);
         final (int, int) cell = _nearestPassable(sr, sc);
         if (cell != start) {
-          flyingLandingCells.add(cell);
+          flyingLandingIdx.add(cell.$1 * cols + cell.$2);
         }
       }
     }
@@ -80,7 +87,7 @@ extension _MazeSolverPathing on MazeSolver {
     if (forbiddenSpawn != null) {
       bool hasLeftCagePellet = false;
       bool hasRightCagePellet = false;
-      for (final SolverPellet pel in _adapter.pellets) {
+      for (final SolverPellet pel in _currentPellets()) {
         final (int pr, int pc) = _worldToCell(pel.position);
         if (inLeftCagePocket(pr, pc)) hasLeftCagePellet = true;
         if (inRightCagePocket(pr, pc)) hasRightCagePellet = true;
@@ -92,8 +99,16 @@ extension _MazeSolverPathing on MazeSolver {
           !hasRightCagePellet && !inRightCagePocket(start.$1, start.$2);
     }
 
-    while (q.isNotEmpty) {
-      final (int ci, int cj) = q.removeFirst();
+    final Uint8List passFlat = _passableFlat;
+    final bool hasFlyingBlock = flyingLandingIdx.isNotEmpty;
+    final bool startIsDropHole = isCageDropHole(start.$1, start.$2);
+
+    while (qHead != qTail) {
+      final int curIdx = q[qHead++];
+      if (qHead == qCap) qHead = 0;
+      inQueue[curIdx] = 0;
+      final int ci = curIdx ~/ cols;
+      final int cj = curIdx - ci * cols;
       final (int, int)? p = parent[ci][cj];
       int inDr = 0;
       int inDc = 0;
@@ -102,34 +117,35 @@ extension _MazeSolverPathing on MazeSolver {
         inDc = cj - p.$2;
         if (inDc.abs() > 1) inDc = -inDc.sign;
       }
-      final double curCost = moveCost[ci][cj];
+      final double curCost = moveCost[curIdx];
       final int nextDist = dist[ci][cj] + 1;
 
       for (final (int di, int dj) in MazeSolver._dirs) {
         final int ni = ci + di;
         int nj = cj + dj;
-        if (ni < 0 || ni >= _rows) continue;
+        if (ni < 0 || ni >= rows) continue;
         if (nj < 0) {
-          nj = _cols - 1;
-        } else if (nj >= _cols) {
+          nj = cols - 1;
+        } else if (nj >= cols) {
           nj = 0;
         }
-        if (!_passable[ni][nj]) continue;
-        if (forbiddenSpawn != null &&
-            ni == forbiddenSpawn.$1 &&
-            nj == forbiddenSpawn.$2) {
-          continue;
+        final int nextIdx = ni * cols + nj;
+        if (passFlat[nextIdx] == 0) continue;
+        if (forbiddenSpawn != null) {
+          if (ni == forbiddenSpawn.$1 && nj == forbiddenSpawn.$2) {
+            continue;
+          }
+          if (!startIsDropHole && isCageDropHole(ni, nj)) {
+            continue;
+          }
+          if (blockEmptyLeftCage && inLeftCagePocket(ni, nj)) continue;
+          if (blockEmptyRightCage && inRightCagePocket(ni, nj)) continue;
         }
-        if (isCageDropHole(ni, nj) && !isCageDropHole(start.$1, start.$2)) {
-          continue;
-        }
-        if (blockEmptyLeftCage && inLeftCagePocket(ni, nj)) continue;
-        if (blockEmptyRightCage && inRightCagePocket(ni, nj)) continue;
-        if (flyingLandingCells.contains((ni, nj))) continue;
-        if (ghostDist[ni][nj] <= minSafeGhostDist) continue;
+        if (hasFlyingBlock && flyingLandingIdx.contains(nextIdx)) continue;
+        final int gd = ghostDist[ni][nj];
+        if (gd <= minSafeGhostDist) continue;
 
         double stepCost = 1.0;
-        final int gd = ghostDist[ni][nj];
         if (gd <= 4) {
           // Softly route around ghost-congested corridors (especially during
           // fallback BFS when `minSafeGhostDist < 0`) instead of diving into
@@ -146,18 +162,29 @@ extension _MazeSolverPathing on MazeSolver {
           // 90-degree turn: check if there is a solid wall directly ahead in
           // the incoming direction (wall-stop corner vs mid-corridor gap).
           final int beyondR = ci + inDr;
-          final int beyondC = (cj + inDc + _cols) % _cols;
+          int beyondC = cj + inDc;
+          if (beyondC < 0) {
+            beyondC += cols;
+          } else if (beyondC >= cols) {
+            beyondC -= cols;
+          }
           final bool isWallStop =
-              beyondR < 0 || beyondR >= _rows || !_passable[beyondR][beyondC];
+              beyondR < 0 ||
+              beyondR >= rows ||
+              passFlat[beyondR * cols + beyondC] == 0;
           stepCost += isWallStop ? 0.15 : 3.0;
         }
 
         final double nextCost = curCost + stepCost;
-        if (nextCost + 1e-6 < moveCost[ni][nj]) {
-          moveCost[ni][nj] = nextCost;
+        if (nextCost + 1e-6 < moveCost[nextIdx]) {
+          moveCost[nextIdx] = nextCost;
           dist[ni][nj] = nextDist;
           parent[ni][nj] = (ci, cj);
-          q.add((ni, nj));
+          if (inQueue[nextIdx] == 0) {
+            inQueue[nextIdx] = 1;
+            q[qTail++] = nextIdx;
+            if (qTail == qCap) qTail = 0;
+          }
         }
       }
     }

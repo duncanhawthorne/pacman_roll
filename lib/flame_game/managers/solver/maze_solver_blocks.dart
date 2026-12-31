@@ -72,12 +72,23 @@ extension _MazeSolverBlocks on MazeSolver {
         in pelletByCell.entries) {
       final (int, int) seed = entry.key;
       final int seedDist = bfs.dist[seed.$1][seed.$2];
+      final int midR = _rows ~/ 2;
       final bool inTargetHalf =
           (macroPhase == 'top' &&
               seed.$1 <= topHalfMaxRow &&
               (!isNearCage(seed) || cageCellSafeNow(seed))) ||
-          (macroPhase == 'bot' && seed.$1 > topHalfMaxRow && !isNearCage(seed));
-      final int maxSeedDist = inTargetHalf ? 28 : 14;
+          (macroPhase == 'bot' &&
+              seed.$1 >
+                  ((_adapter.homingGhosts && _homingAirlockActive)
+                      ? midR - 1
+                      : topHalfMaxRow) &&
+              !isNearCage(seed));
+      if (_adapter.homingGhosts && _homingAirlockActive && !inTargetHalf) {
+        continue;
+      }
+      final int maxSeedDist = inTargetHalf
+          ? ((_adapter.homingGhosts && _homingAirlockActive) ? 60 : 28)
+          : 14;
       if (seedDist < 0 || seedDist > maxSeedDist) continue;
       final int seedGd = ghostDist[seed.$1][seed.$2];
       if (seedGd < 5) continue;
@@ -86,7 +97,11 @@ extension _MazeSolverBlocks on MazeSolver {
           ? 4.0
           : -(((entry.value.position.x - ghostCenterX) / bw) * curGx +
                 ((entry.value.position.y - ghostCenterY) / bw) * curGy);
-      if (seedGd < 10 && seedAbove < 0) continue;
+      if (seedGd < 10 &&
+          seedAbove < 0 &&
+          !(_adapter.homingGhosts && _homingAirlockActive)) {
+        continue;
+      }
 
       // Greedily trace a single non-backtracking route from `seed`.
       final Set<(int, int)> visited = <(int, int)>{seed};
@@ -366,7 +381,10 @@ extension _MazeSolverBlocks on MazeSolver {
           int dc = (cell.$2 - anchor.$2).abs();
           if (dc > _cols ~/ 2) dc = _cols - dc;
           final int gd = ghostDist[cell.$1][cell.$2];
-          final double cost = (dr + dc).toDouble() + (gd < 4 ? 12.0 : 0.0);
+          double cost = (dr + dc).toDouble() + (gd < 4 ? 12.0 : 0.0);
+          if (_adapter.homingGhosts) {
+            cost -= phaseBonusForCell(cell) * 0.7;
+          }
           if (cost < bestSeedCost) {
             bestSeedCost = cost;
             nextSeed = cell;

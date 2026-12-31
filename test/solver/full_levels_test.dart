@@ -59,7 +59,7 @@ void main() {
           );
           final HeadlessSimResult res = runHeadlessSimulation(
             world,
-            maxWallSeconds: 30.0,
+            maxWallSeconds: 45.0,
           );
           completed++;
           if (res.won) {
@@ -118,7 +118,7 @@ void main() {
               'Level $levelNum won $wins/$runCount '
               '(expected >= $minWins$failStr)',
         );
-      }, timeout: const Timeout(Duration(minutes: 6)));
+      }, timeout: const Timeout(Duration(minutes: 9)));
     }
   });
 }

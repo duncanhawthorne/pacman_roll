@@ -94,12 +94,15 @@ extension _MazeSolverLogging on MazeSolver {
       double highRiskSec = 0.0;
       if (riskPct >= _highRiskThresholdPct) {
         double firstHighTs = _elapsedSec;
-        final List<(double, int)> samples = hist.toList();
-        for (int i = samples.length - 1; i >= 0; i--) {
-          if (samples[i].$2 >= _highRiskThresholdPct) {
-            firstHighTs = samples[i].$1;
+        bool inHighRun = false;
+        for (final (double ts, int r) in hist) {
+          if (r >= _highRiskThresholdPct) {
+            if (!inHighRun) {
+              firstHighTs = ts;
+              inHighRun = true;
+            }
           } else {
-            break;
+            inHighRun = false;
           }
         }
         highRiskSec = (_elapsedSec - firstHighTs).clamp(0.0, 99.0);
@@ -436,9 +439,7 @@ extension _MazeSolverLogging on MazeSolver {
         ? '(s=${_lastSeekMinSep.toStringAsFixed(1)},gSt=$_lastGhostSteps'
               '${_evadeCommitRemaining > 0 ? ',cmt=${_evadeCommitRemaining.toStringAsFixed(2)}s' : ''})'
         : '(gSt=$_lastGhostSteps)';
-    final int scaredCount = _adapter.ghosts
-        .where((SolverGhost g) => g.isScared)
-        .length;
+    final int scaredCount = _scaredGhosts().length;
     final String scaredPart = scaredCount > 0 ? ' sc=$scaredCount' : '';
     final String homingPart = _adapter.homingGhosts
         ? ' sh=$_homingSameHalfGhosts/${_homingSameHalfGhosts + _homingOtherHalfGhosts}'

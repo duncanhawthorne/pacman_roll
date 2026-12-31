@@ -18,6 +18,17 @@ extension _MazeSolverGrid on MazeSolver {
             !_adapter.wallAt(i + 1, j + 1);
       }),
     );
+    final int cellCount = _rows * _cols;
+    _passableFlat = Uint8List(cellCount);
+    for (int i = 0; i < _rows; i++) {
+      final int rowOff = i * _cols;
+      for (int j = 0; j < _cols; j++) {
+        _passableFlat[rowOff + j] = _passable[i][j] ? 1 : 0;
+      }
+    }
+    _bfsMoveCost = Float64List(cellCount);
+    _bfsQueue = Int32List(cellCount + 1);
+    _bfsInQueue = Uint8List(cellCount);
     _portalRow = List<bool>.generate(
       _rows,
       (int i) => _passable[i][0] && _passable[i][_cols - 1],
@@ -197,25 +208,41 @@ extension _MazeSolverGrid on MazeSolver {
 
   bool _isGridFloatPassable(double r, double c) {
     final int ri = r.round();
-    int ci = c.round();
     if (ri < 0 || ri >= _rows) return false;
-    if (ci < 0) ci += _cols;
-    if (ci >= _cols) ci -= _cols;
+    int ci = c.round();
+    if (ci < 0) {
+      ci += _cols;
+    } else if (ci >= _cols) {
+      ci -= _cols;
+    }
     if (ci < 0 || ci >= _cols) return false;
-    return _passable[ri][ci];
+    return _passableFlat[ri * _cols + ci] != 0;
+  }
+
+  List<SolverPellet> _currentPellets() {
+    if (!_frameCacheActive) return _adapter.pellets;
+    return _framePellets ??= _adapter.pellets;
   }
 
   List<SolverGhost> _dangerousGhosts() {
+    if (_frameCacheActive) return _frameDangerGhosts;
     return _adapter.ghosts.where((SolverGhost g) => g.isDangerous).toList();
   }
 
   List<SolverGhost> _scaredGhosts() {
+    if (_frameCacheActive) return _frameScaredGhosts;
     return _adapter.ghosts.where((SolverGhost g) => g.isScared).toList();
   }
 
   /// Returns the landing world positions of all currently flying/spawning
   /// ghosts so the solver can treat those spots as active hazards immediately.
   List<Vector2> _spawningGhostTargets() {
+    if (_frameCacheActive) {
+      return <Vector2>[
+        for (final ({Vector2 pos, double landInSec}) e in _frameSpawningEtas)
+          e.pos,
+      ];
+    }
     final List<Vector2> targets = <Vector2>[];
     for (final SolverGhost g in _adapter.ghosts) {
       if (g.isSpawning && g.spawnTargetPosition != null) {
@@ -228,6 +255,7 @@ extension _MazeSolverGrid on MazeSolver {
   /// Returns landing world positions and remaining flight seconds for all
   /// currently flying/spawning ghosts.
   List<({Vector2 pos, double landInSec})> _spawningGhostsWithEta() {
+    if (_frameCacheActive) return _frameSpawningEtas;
     final List<({Vector2 pos, double landInSec})> out =
         <({Vector2 pos, double landInSec})>[];
     for (final SolverGhost g in _adapter.ghosts) {
@@ -323,15 +351,18 @@ extension _MazeSolverGrid on MazeSolver {
     return sqrt(dx * dx + dy * dy);
   }
 
-  void _updateGhostVelocities(List<SolverGhost> ghosts, double dt) {
+  Set<Object> _updateGhostVelocities(List<SolverGhost> ghosts, double dt) {
     final double bw = _adapter.blockWidth;
-    final Set<Object> activeSet = ghosts.map((SolverGhost g) => g.id).toSet();
+    final Set<Object> activeSet = <Object>{
+      for (final SolverGhost g in ghosts) g.id,
+    };
     _ghostVelBlocks.removeWhere((Object id, _) => !activeSet.contains(id));
     for (final SolverGhost g in ghosts) {
       _ghostVelBlocks
           .putIfAbsent(g.id, Vector2.zero)
           .setValues(g.velocity.x / bw, g.velocity.y / bw);
     }
+    return activeSet;
   }
 
   /// Multi-source BFS from all dangerous ghosts, returning corridor step
@@ -358,13 +389,19 @@ extension _MazeSolverGrid on MazeSolver {
       return gDist;
     }
 
-    final Queue<(int, int)> q = Queue<(int, int)>();
+    final Int32List q = _bfsQueue;
+    final int qCap = q.length;
+    int qHead = 0;
+    int qTail = 0;
+    final int cols = _cols;
+
     for (final SolverGhost g in dangerGhosts) {
       final (int gi, int gj) = _worldToCell(g.position);
       final (int pi, int pj) = _nearestPassable(gi, gj);
       if (gDist[pi][pj] != 0) {
         gDist[pi][pj] = 0;
-        q.add((pi, pj));
+        q[qTail++] = pi * cols + pj;
+        if (qTail == qCap) qTail = 0;
       }
     }
 
@@ -383,7 +420,8 @@ extension _MazeSolverGrid on MazeSolver {
       final (int pi, int pj) = _nearestPassable(gi, gj);
       if (gDist[pi][pj] != 0) {
         gDist[pi][pj] = 0;
-        q.add((pi, pj));
+        q[qTail++] = pi * cols + pj;
+        if (qTail == qCap) qTail = 0;
       }
     }
 
@@ -400,7 +438,8 @@ extension _MazeSolverGrid on MazeSolver {
         final int seedDist = remPellets <= 10 ? 2 : 1;
         if (gDist[pi][pj] > seedDist) {
           gDist[pi][pj] = seedDist;
-          q.add((pi, pj));
+          q[qTail++] = pi * cols + pj;
+          if (qTail == qCap) qTail = 0;
         }
       } else {
         // Exact 1-cell hazard only (don't enqueue into BFS flood).
@@ -408,22 +447,26 @@ extension _MazeSolverGrid on MazeSolver {
       }
     }
 
-    while (q.isNotEmpty) {
-      final (int ci, int cj) = q.removeFirst();
+    while (qHead != qTail) {
+      final int idx = q[qHead++];
+      if (qHead == qCap) qHead = 0;
+      final int ci = idx ~/ cols;
+      final int cj = idx - ci * cols;
       final int nextDist = gDist[ci][cj] + 1;
       for (final (int di, int dj) in MazeSolver._dirs) {
         final int ni = ci + di;
         int nj = cj + dj;
         if (ni < 0 || ni >= _rows) continue;
         if (nj < 0) {
-          nj = _cols - 1;
-        } else if (nj >= _cols) {
+          nj = cols - 1;
+        } else if (nj >= cols) {
           nj = 0;
         }
         if (gDist[ni][nj] <= nextDist) continue;
-        if (!_passable[ni][nj]) continue;
+        if (_passableFlat[ni * cols + nj] == 0) continue;
         gDist[ni][nj] = nextDist;
-        q.add((ni, nj));
+        q[qTail++] = ni * cols + nj;
+        if (qTail == qCap) qTail = 0;
       }
     }
     return gDist;

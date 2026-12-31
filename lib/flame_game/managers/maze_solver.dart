@@ -110,11 +110,34 @@ class MazeSolver extends BaseComponent
   bool _hasPortal = false;
   List<bool> _portalRow = <bool>[];
   List<List<bool>> _passable = <List<bool>>[];
+  Uint8List _passableFlat = Uint8List(0);
   List<List<int>> _cellDegree = <List<int>>[];
   List<List<int>> _downDrop = <List<int>>[];
   List<List<int>> _upDrop = <List<int>>[];
   List<List<int>> _downDrainDc = <List<int>>[];
   List<List<int>> _upDrainDc = <List<int>>[];
+
+  // --- Reusable typed-array scratch buffers (zero per-call GC overhead) ---
+  Float64List _bfsMoveCost = Float64List(0);
+  Int32List _bfsQueue = Int32List(0);
+  Uint8List _bfsInQueue = Uint8List(0);
+  Float64List _simGr = Float64List(0);
+  Float64List _simGc = Float64List(0);
+  Float64List _simGvx = Float64List(0);
+  Float64List _simGvy = Float64List(0);
+  Float64List _belowGhostR = Float64List(0);
+  Float64List _belowGhostC = Float64List(0);
+  Float64List _nearbyPelletR = Float64List(0);
+  Float64List _nearbyPelletC = Float64List(0);
+
+  // --- Per-frame adapter snapshot cache (avoids rebuilding lists 5+x/frame) ---
+  bool _frameCacheActive = false;
+  List<SolverGhost> _frameGhosts = const <SolverGhost>[];
+  List<SolverGhost> _frameDangerGhosts = const <SolverGhost>[];
+  List<SolverGhost> _frameScaredGhosts = const <SolverGhost>[];
+  List<({Vector2 pos, double landInSec})> _frameSpawningEtas =
+      const <({Vector2 pos, double landInSec})>[];
+  List<SolverPellet>? _framePellets;
 
   // --- Runtime state ---
   double _currentAngle = 0;
@@ -182,6 +205,7 @@ class MazeSolver extends BaseComponent
   // --- Homing multi-pass, airlock & spawn-clock tracking ---
   String _homingActiveHalf = 'top';
   double _homingHalfSwitchSec = 0.0;
+  bool _homingReachedActiveHalf = true;
   bool _homingAirlockActive = false;
   int _homingSameHalfGhosts = 0;
   int _homingOtherHalfGhosts = 0;
@@ -304,6 +328,7 @@ class MazeSolver extends BaseComponent
     _lastFunnelPos.setZero();
     _homingActiveHalf = 'top';
     _homingHalfSwitchSec = 0.0;
+    _homingReachedActiveHalf = true;
     _homingAirlockActive = false;
     _homingSameHalfGhosts = 0;
     _homingOtherHalfGhosts = 0;
@@ -333,6 +358,8 @@ class MazeSolver extends BaseComponent
     _initialPellets = 0;
     _lastDeaths = 0;
     _reportedEnd = false;
+    _frameCacheActive = false;
+    _framePellets = null;
   }
 
   @override
@@ -435,10 +462,54 @@ class MazeSolver extends BaseComponent
       _recentTrail.removeFirst();
     }
 
+    // Refresh per-frame snapshot once so all sub-systems share a single list
+    // of ghosts/pellets instead of re-allocating Records 6+ times per tick.
+    _refreshFrameSnapshot();
+    try {
+      _updateLiveTick(dt, pac, bw, pacCell);
+    } finally {
+      _frameCacheActive = false;
+      _framePellets = null;
+    }
+  }
+
+  void _refreshFrameSnapshot() {
+    final List<SolverGhost> allGhosts = _adapter.ghosts;
+    final List<SolverGhost> danger = <SolverGhost>[];
+    final List<SolverGhost> scared = <SolverGhost>[];
+    final List<({Vector2 pos, double landInSec})> spawning =
+        <({Vector2 pos, double landInSec})>[];
+    for (final SolverGhost g in allGhosts) {
+      if (g.isDangerous) {
+        danger.add(g);
+      } else if (g.isScared) {
+        scared.add(g);
+      }
+      if (g.isSpawning && g.spawnTargetPosition != null) {
+        spawning.add((
+          pos: g.spawnTargetPosition!,
+          landInSec: g.spawnRemainingSec,
+        ));
+      }
+    }
+    _frameGhosts = allGhosts;
+    _frameDangerGhosts = danger;
+    _frameScaredGhosts = scared;
+    _frameSpawningEtas = spawning;
+    _framePellets = null;
+    _frameCacheActive = true;
+  }
+
+  void _updateLiveTick(
+    double dt,
+    SolverPacman pac,
+    double bw,
+    (int, int) pacCell,
+  ) {
     // Track ghost landing times (for SELF_SPAWN death classification) and
     // homing spawn rhythm (period = 5s/3s/2s/1s on L7-L10).
     final Set<Object> curSpawningIds = <Object>{};
-    for (final SolverGhost g in _adapter.ghosts) {
+    for (final SolverGhost g in _frameGhosts) {
       if (g.isSpawning) {
         curSpawningIds.add(g.id);
         if (_seenSpawningGhostIds.add(g.id)) {
@@ -462,11 +533,13 @@ class MazeSolver extends BaseComponent
       _timeToNextHomingSpawnSec = 99.0;
     }
 
-    final List<SolverGhost> dangerGhosts = _dangerousGhosts();
-    _updateGhostVelocities(dangerGhosts, dt);
-    _ghostLandTimeSec.removeWhere(
-      (Object id, _) => !dangerGhosts.any((SolverGhost g) => g.id == id),
-    );
+    final List<SolverGhost> dangerGhosts = _frameDangerGhosts;
+    final Set<Object> activeGhostIds = _updateGhostVelocities(dangerGhosts, dt);
+    if (_ghostLandTimeSec.isNotEmpty) {
+      _ghostLandTimeSec.removeWhere(
+        (Object id, _) => !activeGhostIds.contains(id),
+      );
+    }
     _updatePredictionError(pac.position, dangerGhosts);
     if (_adapter.homingGhosts) {
       final int splitRow = _rows ~/ 2;
@@ -534,8 +607,9 @@ class MazeSolver extends BaseComponent
       _funnelPauseSec = 0;
       _funnelCooldownSec = 0;
       _lastFunnelPos.setZero();
-      _homingActiveHalf = 'top';
+      _homingActiveHalf = 'bot';
       _homingHalfSwitchSec = _elapsedSec;
+      _homingReachedActiveHalf = true;
       _homingAirlockActive = false;
       _seenSpawningGhostIds.clear();
       _ghostLandTimeSec.clear();

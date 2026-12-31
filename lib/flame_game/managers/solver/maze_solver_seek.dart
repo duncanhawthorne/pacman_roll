@@ -67,10 +67,7 @@ extension _MazeSolverSeek on MazeSolver {
     final double curGy = cos(_currentAngle);
     final double nxAxis = -uy;
     final double nyAxis = ux;
-    for (final SolverGhost g in _adapter.ghosts) {
-      if (!g.isDangerous) {
-        continue;
-      }
+    for (final SolverGhost g in _dangerousGhosts()) {
       final double gdx = _wrappedDxBlocks(pacPos.x, g.position.x, bw);
       final double gdy = (g.position.y - pacPos.y) / bw;
       final double dBlocks = sqrt(gdx * gdx + gdy * gdy);
@@ -146,7 +143,11 @@ extension _MazeSolverSeek on MazeSolver {
     if (activeGhostCount >= 10) {
       final double crowdedStraight = _lastMacroPhase == 'open'
           ? 13.0
-          : (_adapter.homingGhosts ? (homingClearCorridor ? 10.5 : 9.0) : 8.8);
+          : (_adapter.homingGhosts
+                ? (activeGhostCount >= 16
+                      ? (homingClearCorridor ? 8.5 : 7.5)
+                      : (homingClearCorridor ? 10.5 : 9.0))
+                : 8.8);
       cruiseLimit = min(cruiseLimit, stepsToTurn <= 3 ? 6.5 : crowdedStraight);
     }
     if (nextLegAngle != null && !wallStopTurn && stepsToTurn <= 8) {
@@ -212,7 +213,11 @@ extension _MazeSolverSeek on MazeSolver {
         steerY = uy * (1.0 - nextBias) + nly * nextBias;
         seekReason = 'wallStop';
       } else if (vDotU > cruiseLimit) {
-        final double excess = ((vDotU - cruiseLimit) * 0.3).clamp(0.0, 1.0);
+        final double brakeGain = _adapter.homingGhosts ? 0.45 : 0.3;
+        final double excess = ((vDotU - cruiseLimit) * brakeGain).clamp(
+          0.0,
+          1.0,
+        );
         final (double bx, double by) = safeCruiseBrake(excess);
         steerX = bx;
         steerY = by;
@@ -272,7 +277,11 @@ extension _MazeSolverSeek on MazeSolver {
       } else if (vDotU > cruiseLimit) {
         // Cruise speed governor: brake opposite `u` and only lean sideways into
         // a solid wall so we never get sucked into open perpendicular shafts.
-        final double excess = ((vDotU - cruiseLimit) * 0.3).clamp(0.0, 1.0);
+        final double brakeGain = _adapter.homingGhosts ? 0.45 : 0.3;
+        final double excess = ((vDotU - cruiseLimit) * brakeGain).clamp(
+          0.0,
+          1.0,
+        );
         final (double bx, double by) = safeCruiseBrake(excess);
         steerX = bx;
         steerY = by;
@@ -318,6 +327,7 @@ extension _MazeSolverSeek on MazeSolver {
 
       final (int pr, int pc) = _worldToCell(pacPos);
       if (_homingAirlockActive &&
+          seekReason == 'direct' &&
           uy.abs() > 0.85 &&
           stepsToTurn > 2 &&
           minGhostAhead >= aheadRange) {
@@ -387,7 +397,10 @@ extension _MazeSolverSeek on MazeSolver {
           if (bestFunnelDc != 0) {
             final int nudgeDx = bestFunnelDc.sign;
             final bool wallInNudgeX = nudgeDx < 0 ? wallLeft : wallRight;
-            if (ux.abs() > 0.7 && nudgeDx * ux > 0.3 && stepsToTurn > 2) {
+            if (seekReason == 'direct' &&
+                ux.abs() > 0.7 &&
+                nudgeDx * ux > 0.3 &&
+                stepsToTurn > 2) {
               // Gentle wall-backed funneling (3 cells solid ahead -> no snag).
               steerX = nudgeDx * 0.92;
               steerY = awayDy * 0.39;
@@ -430,7 +443,9 @@ extension _MazeSolverSeek on MazeSolver {
               steerY = awayDy * 0.95;
               seekReason = 'funnelDrop';
               homingFunnelHandled = true;
-            } else if (ux.abs() > 0.8 && stepsToTurn > 2) {
+            } else if (seekReason == 'direct' &&
+                ux.abs() > 0.8 &&
+                stepsToTurn > 2) {
               steerX = ux * 0.92;
               steerY = awayDy * 0.39;
               seekReason = 'funnelSweep';
@@ -438,6 +453,7 @@ extension _MazeSolverSeek on MazeSolver {
             }
           }
         } else if (!pacOnDrainCol &&
+            seekReason == 'direct' &&
             uy.abs() > 0.8 &&
             stepsToTurn > 2 &&
             bestFunnelDc != null &&
