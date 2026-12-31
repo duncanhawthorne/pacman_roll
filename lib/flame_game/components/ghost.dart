@@ -16,6 +16,12 @@ const Map<int, String> _ghostSpritePaths = <int, String>{
 final Map<int, Map<CharacterState, SpriteAnimation>>
 _ghostSpriteAnimationCache = <int, Map<CharacterState, SpriteAnimation>>{};
 
+/// Clears cached ghost sprite animations backed by a disposed [CustomGame]'s
+/// image cache when solver tests tear down and recreate the game.
+void clearGhostSpriteAnimationCache() {
+  _ghostSpriteAnimationCache.clear();
+}
+
 /// Component representing a ghost enemy in the game.
 class Ghost extends GameCharacter {
   Ghost({required this.ghostID, super.original})

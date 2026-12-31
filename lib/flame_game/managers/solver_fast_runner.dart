@@ -9,14 +9,25 @@ import 'solver/flame_solver_adapter.dart';
 
 /// Persistent controller for the debug-only in-browser fast batch runner.
 ///
-/// Lives on [CustomGame] so the fast-run loop keeps executing after the
-/// configuration dialog is hidden, can be paused/stopped/reset from the
-/// top-left hamburger menu (`LevelChooseDialog`), and automatically pops the
-/// results dialog back up when finished.
+/// Owned by [GameScreen] so it survives full [CustomGame] + [CustomWorld]
+/// teardown/recreation between seeded runs, keeps executing after the dialog is
+/// hidden, can be paused/stopped/reset from the top-left hamburger menu, and
+/// automatically pops the results dialog back up when finished.
 class SolverFastRunner extends ChangeNotifier {
-  SolverFastRunner(this.game);
+  SolverFastRunner({
+    Future<CustomGame> Function({required int levelNum})? rebuildGame,
+  }) : _rebuildGame = rebuildGame;
 
-  final CustomGame game;
+  final Future<CustomGame> Function({required int levelNum})? _rebuildGame;
+
+  CustomGame? _game;
+
+  CustomGame get game => _game!;
+
+  /// Binds the currently mounted [CustomGame] instance to this controller.
+  void attachGame(CustomGame game) {
+    _game = game;
+  }
 
   bool _running = false;
   bool _cancelRequested = false;
@@ -36,9 +47,9 @@ class SolverFastRunner extends ChangeNotifier {
   String get status => _status;
   List<String> get results => List<String>.unmodifiable(_results);
 
-  Future<void> _pumpLifecycle({int steps = 10}) async {
+  Future<void> _pumpLifecycle(CustomGame targetGame, {int steps = 10}) async {
     for (int i = 0; i < steps; i++) {
-      game.fastRunnerStep(0);
+      targetGame.fastRunnerStep(0);
       await Future<void>.delayed(Duration.zero);
     }
   }
@@ -47,8 +58,9 @@ class SolverFastRunner extends ChangeNotifier {
   ///
   /// When [forcedSeed] is non-null, strictly runs that single seed regardless
   /// of [runs]. Immediately hides all dialog overlays so the live game is
-  /// visible during execution, then pops up [GameScreen.fastRunnerDialogKey]
-  /// when done (unless cancelled via [stopAndReset] or `showResultsDialog: false`).
+  /// visible during execution, tears down and recreates a fresh [CustomGame]
+  /// before each run for 100% repeat-run determinism, then pops up
+  /// [GameScreen.fastRunnerDialogKey] when done.
   Future<void> start({
     required int levelNum,
     int? forcedSeed,
@@ -68,7 +80,7 @@ class SolverFastRunner extends ChangeNotifier {
     notifyListeners();
 
     // Hide the dialog immediately so the fast-forwarded game is unobstructed.
-    game.dialogs.clean();
+    _game?.dialogs.clean();
 
     final Future<void> runFuture = _runLoop(
       levelNum: levelNum,
@@ -85,7 +97,7 @@ class SolverFastRunner extends ChangeNotifier {
     if (!_running) return;
     _cancelRequested = true;
     _showResultsOnFinish = showResultsDialog;
-    game.overlays.remove(GameScreen.startDialogKey);
+    _game?.overlays.remove(GameScreen.startDialogKey);
     notifyListeners();
   }
 
@@ -94,14 +106,16 @@ class SolverFastRunner extends ChangeNotifier {
   Future<void> stopAndReset() async {
     _cancelRequested = true;
     _showResultsOnFinish = false;
-    game.overlays.remove(GameScreen.startDialogKey);
+    _game?.overlays.remove(GameScreen.startDialogKey);
     final Future<void>? pending = _activeRun;
     if (pending != null) {
       await pending;
     }
-    game.dialogs.clean();
-    await game.reset();
-    game
+    final CustomGame? g = _game;
+    if (g == null) return;
+    g.dialogs.clean();
+    await g.reset();
+    g
       ..playState = PlayState.levelChooseScreen
       ..playState = PlayState.gaming;
   }
@@ -115,11 +129,6 @@ class SolverFastRunner extends ChangeNotifier {
     const double maxWallSeconds = 120.0;
     const double baseDt = 1.0 / 60.0;
 
-    // Keep Flame's engine running (isLive == true, live canvas renders!) while
-    // blocking rAF from calling `update(dt)` so only `fastRunnerStep` advances
-    // physics.
-    game.lifecycle.resumeGame();
-    game.fastRunnerActive = true;
     int wins = 0;
     int completed = 0;
     int totalDeaths = 0;
@@ -132,9 +141,9 @@ class SolverFastRunner extends ChangeNotifier {
     try {
       for (int idx = 0; idx < seeds.length; idx++) {
         // If the user opened the top-left hamburger menu between seeds, pause
-        // cleanly before clearing overlays for the next seed.
+        // cleanly before tearing down or starting the next seed.
         while (!_cancelRequested &&
-            game.overlays.isActive(GameScreen.startDialogKey)) {
+            (_game?.overlays.isActive(GameScreen.startDialogKey) ?? false)) {
           await Future<void>.delayed(const Duration(milliseconds: 50));
         }
         if (_cancelRequested) break;
@@ -142,7 +151,26 @@ class SolverFastRunner extends ChangeNotifier {
         final int seed = seeds[idx];
         _status = 'Running L$levelNum ${idx + 1}/${seeds.length} seed=$seed...';
         notifyListeners();
-        await _pumpLifecycle(steps: 10);
+
+        // Tear down the previous CustomGame + CustomWorld + Box2D world and
+        // bring up a completely fresh instance so every run starts identically
+        // to Run 1 (worldResetCount == 1 after the single reset below).
+        CustomGame runGame;
+        if (_rebuildGame != null) {
+          runGame = await _rebuildGame(levelNum: levelNum);
+          _game = runGame;
+        } else {
+          runGame = game..level = levels.getLevel(levelNum);
+        }
+        if (_cancelRequested) break;
+
+        // Keep Flame's engine running (isLive == true, live canvas renders!)
+        // while blocking rAF from calling `update(dt)` so only `fastRunnerStep`
+        // advances physics.
+        runGame.lifecycle.resumeGame();
+        runGame.fastRunnerActive = true;
+        await _pumpLifecycle(runGame, steps: 20);
+        await _pumpLifecycle(runGame, steps: 10);
 
         final List<String> logs = <String>[];
         FlameSolverAdapter.logCaptureBuffer = forcedSeed != null ? null : logs;
@@ -155,59 +183,42 @@ class SolverFastRunner extends ChangeNotifier {
         double wallSec = 0;
 
         Future<void> doReset() async {
-          final Future<void> resetFuture = game.reset(deterministicSeed: seed);
+          final Future<void> resetFuture = runGame.reset(
+            deterministicSeed: seed,
+          );
           bool resetDone = false;
           unawaited(resetFuture.whenComplete(() => resetDone = true));
           while (!resetDone) {
-            game.fastRunnerStep(0);
+            runGame.fastRunnerStep(0);
             await Future<void>.delayed(Duration.zero);
           }
           await resetFuture;
-          await _pumpLifecycle(steps: 10);
+          await _pumpLifecycle(runGame, steps: 10);
         }
 
         try {
-          game.dialogs.clean();
-          // Both regular live Chrome (Play button after startup) and
-          // live_game_test.dart (seed 0) start on an odd worldResetCount so
-          // Box2D v3's LIFO body-slot allocator assigns the exact same slot
-          // order to the starting characters. Skip the redundant reset when
-          // already freshly reset on the target level, and align parity on
-          // idx == 0 when switching levels or re-running.
-          final bool alreadyCleanOnTargetLevel =
-              idx == 0 &&
-              game.level.number == levelNum &&
-              !game.lifecycle.stopwatchStarted &&
-              !game.session.isWonOrLost &&
-              game.worldResetCount.isOdd;
-          if (alreadyCleanOnTargetLevel) {
-            game.armDeterministicRun(seed: seed);
-          } else {
-            game.level = levels.getLevel(levelNum);
-            await doReset();
-            if (idx == 0 && game.worldResetCount.isEven) {
-              await doReset();
-            }
-          }
+          runGame.dialogs.clean();
+          runGame.level = levels.getLevel(levelNum);
+          await doReset();
 
-          game
+          runGame
             ..playState = PlayState.levelChooseScreen
             ..playState = PlayState.gaming;
 
           final Stopwatch wallClock = Stopwatch()..start();
           double elapsedSim = 0;
           int step = 0;
-          int prevGhostChildren = game.world.ghosts.children.length;
+          int prevGhostChildren = runGame.world.ghosts.children.length;
           while (!_cancelRequested &&
-              !game.session.isWonOrLost &&
+              !runGame.session.isWonOrLost &&
               elapsedSim < maxSimSeconds &&
               wallClock.elapsedMilliseconds < maxWallSeconds * 1000) {
             // Pause stepping cleanly while the user has the hamburger menu open
             // so they can click Stop Run, Reset, or Resume without racing.
-            if (game.overlays.isActive(GameScreen.startDialogKey)) {
+            if (runGame.overlays.isActive(GameScreen.startDialogKey)) {
               wallClock.stop();
               while (!_cancelRequested &&
-                  game.overlays.isActive(GameScreen.startDialogKey)) {
+                  runGame.overlays.isActive(GameScreen.startDialogKey)) {
                 await Future<void>.delayed(const Duration(milliseconds: 50));
               }
               if (_cancelRequested) break;
@@ -215,14 +226,14 @@ class SolverFastRunner extends ChangeNotifier {
             }
             final double stepDt = kDeterministicTimestepEnabled
                 ? baseDt
-                : game.nextDeterministicDt();
-            game.fastRunnerStep(stepDt);
+                : runGame.nextDeterministicDt();
+            runGame.fastRunnerStep(stepDt);
             elapsedSim += baseDt;
             step++;
             for (int m = 0; m < 8; m++) {
               await Future<void>.value();
             }
-            final int ghostChildren = game.world.ghosts.children.length;
+            final int ghostChildren = runGame.world.ghosts.children.length;
             if (ghostChildren != prevGhostChildren || step % 60 == 0) {
               prevGhostChildren = ghostChildren;
               await Future<void>.delayed(Duration.zero);
@@ -231,12 +242,12 @@ class SolverFastRunner extends ChangeNotifier {
           wallClock.stop();
           wallSec = wallClock.elapsedMilliseconds / 1000.0;
           wallTimedOut =
-              !game.session.isWonOrLost &&
+              !runGame.session.isWonOrLost &&
               wallClock.elapsedMilliseconds >= maxWallSeconds * 1000;
-          won = game.world.pellets.winState;
-          rem = game.world.pellets.pelletsRemainingNotifier.value;
-          deaths = game.session.numberOfDeathsNotifier.value;
-          simSec = game.session.stopwatchMilliSeconds / 1000.0;
+          won = runGame.world.pellets.winState;
+          rem = runGame.world.pellets.pelletsRemainingNotifier.value;
+          deaths = runGame.session.numberOfDeathsNotifier.value;
+          simSec = runGame.session.stopwatchMilliSeconds / 1000.0;
         } finally {
           FlameSolverAdapter.logCaptureBuffer = null;
         }
@@ -293,13 +304,13 @@ class SolverFastRunner extends ChangeNotifier {
       }
     } finally {
       FlameSolverAdapter.logCaptureBuffer = null;
-      game.fastRunnerActive = false;
+      _game?.fastRunnerActive = false;
       _running = false;
       final bool showResults = _showResultsOnFinish;
       _activeRun = null;
       notifyListeners();
       if (showResults) {
-        game.dialogs.switchTo(GameScreen.fastRunnerDialogKey);
+        _game?.dialogs.switchTo(GameScreen.fastRunnerDialogKey);
       }
     }
   }

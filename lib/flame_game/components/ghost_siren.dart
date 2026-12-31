@@ -88,4 +88,10 @@ class GhostSiren extends BaseComponent
       game.lifecycle.noteThatSomeRegularItemHasStopped();
     }
   }
+
+  @override
+  void onRemove() {
+    cancelSirenVolumeUpdaterTimer();
+    super.onRemove();
+  }
 }

@@ -55,10 +55,6 @@ Future<void> _pumpGameLifecycle(CustomGame game, {int steps = 20}) async {
 }
 
 Future<void> _seedStubImages(CustomGame game) async {
-  final ui.PictureRecorder recorder = ui.PictureRecorder();
-  ui.Canvas(recorder).drawRect(const Rect.fromLTWH(0, 0, 1, 1), Paint());
-  final ui.Picture picture = recorder.endRecording();
-  final ui.Image stub = await picture.toImage(1, 1);
   for (final String name in const <String>[
     'eyes.png',
     'ghost1.png',
@@ -67,16 +63,75 @@ Future<void> _seedStubImages(CustomGame game) async {
     'ghostscared1.png',
     'ghostscared2.png',
   ]) {
-    game.images.add(name, stub);
-    game.images.add('assets/images/$name', stub);
+    for (final String key in <String>[name, 'assets/images/$name']) {
+      if (!game.images.containsKey(key)) {
+        final ui.PictureRecorder recorder = ui.PictureRecorder();
+        ui.Canvas(recorder).drawRect(const Rect.fromLTWH(0, 0, 1, 1), Paint());
+        final ui.Picture picture = recorder.endRecording();
+        final ui.Image stub = await picture.toImage(1, 1);
+        game.images.add(key, stub);
+      }
+    }
   }
+}
+
+Future<CustomGame> _createFreshTestGame({
+  required int levelNum,
+  required PlayerProgress playerProgress,
+  required AudioController audioController,
+  required AppLifecycleStateNotifier lifecycleNotifier,
+}) async {
+  final CustomGame g = CustomGame(
+    level: levels.getLevel(levelNum),
+    mazeId: Maze.defaultMazeId,
+    playerProgress: playerProgress,
+    audioController: audioController,
+    appLifecycleStateNotifier: lifecycleNotifier,
+  );
+  for (final String key in const <String>[
+    GameScreen.loseDialogKey,
+    GameScreen.wonDialogKey,
+    GameScreen.startDialogKey,
+    GameScreen.tutorialDialogKey,
+    GameScreen.resetDialogKey,
+    GameScreen.beginDialogKey,
+    GameScreen.topOverlayKey,
+    GameScreen.debugDialogKey,
+    GameScreen.fastRunnerDialogKey,
+  ]) {
+    g.overlays.addEntry(key, (_, _) => const SizedBox.shrink());
+  }
+  await _seedStubImages(g);
+  g.onGameResize(Vector2(600, 600));
+  // ignore: invalid_use_of_internal_member
+  await g.load();
+  // ignore: invalid_use_of_internal_member
+  g.mount();
+  // Pump lifecycle events until the world and all wrappers mount.
+  for (int i = 0; i < 200 && !g.world.isMounted; i++) {
+    g.update(0);
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+  }
+  expect(g.world.isMounted, isTrue, reason: 'CustomWorld failed to mount');
+  await _pumpGameLifecycle(g, steps: 20);
+  return g;
+}
+
+Future<void> _disposeTestGame(CustomGame g) async {
+  g.prepareForTestRebuild();
+  g.world.ghosts.ghostSiren.cancelSirenVolumeUpdaterTimer();
+  g.removeAll(g.children.toList());
+  for (int i = 0; i < 4; i++) {
+    g.processLifecycleEvents();
+  }
+  await g.onRemove();
+  CustomGame.disposeInstanceForTest();
 }
 
 void main() {
   AudioController? audioController;
   PlayerProgress? playerProgress;
   AppLifecycleStateNotifier? lifecycleNotifier;
-  CustomGame? sharedGame;
 
   setUpAll(() async {
     TestWidgetsFlutterBinding.ensureInitialized();
@@ -109,47 +164,6 @@ void main() {
         const double maxWallSeconds = 120.0;
         const double baseDt = 1.0 / 60.0;
 
-        if (sharedGame == null) {
-          final CustomGame g = CustomGame(
-            level: levels.getLevel(levelNum),
-            mazeId: Maze.defaultMazeId,
-            playerProgress: playerProgress!,
-            audioController: audioController!,
-            appLifecycleStateNotifier: lifecycleNotifier!,
-          );
-          for (final String key in const <String>[
-            GameScreen.loseDialogKey,
-            GameScreen.wonDialogKey,
-            GameScreen.startDialogKey,
-            GameScreen.tutorialDialogKey,
-            GameScreen.resetDialogKey,
-            GameScreen.beginDialogKey,
-            GameScreen.topOverlayKey,
-            GameScreen.debugDialogKey,
-          ]) {
-            g.overlays.addEntry(key, (_, _) => const SizedBox.shrink());
-          }
-          await _seedStubImages(g);
-          g.onGameResize(Vector2(600, 600));
-          // ignore: invalid_use_of_internal_member
-          await g.load();
-          // ignore: invalid_use_of_internal_member
-          g.mount();
-          // Pump lifecycle events until the world and all wrappers mount.
-          for (int i = 0; i < 200 && !g.world.isMounted; i++) {
-            g.update(0);
-            await Future<void>.delayed(const Duration(milliseconds: 5));
-          }
-          expect(
-            g.world.isMounted,
-            isTrue,
-            reason: 'CustomWorld failed to mount',
-          );
-          await _pumpGameLifecycle(g, steps: 20);
-          sharedGame = g;
-        }
-        final CustomGame game = sharedGame!;
-
         int wins = 0;
         int completed = 0;
         int totalDeaths = 0;
@@ -161,8 +175,14 @@ void main() {
         final List<String> allFailureSummaries = <String>[];
 
         for (final int seed in seeds) {
-          // Drain any leftover lifecycle events from the previous run before
-          // re-seeding so each seeded run starts from a clean state.
+          // Tear down and spin up a completely fresh CustomGame + CustomWorld
+          // + Box2D world per seed so every seed matches Run 1 identically.
+          final CustomGame game = await _createFreshTestGame(
+            levelNum: levelNum,
+            playerProgress: playerProgress!,
+            audioController: audioController!,
+            lifecycleNotifier: lifecycleNotifier!,
+          );
           await _pumpGameLifecycle(game, steps: 10);
           final List<String> logs = <String>[];
           // When debugging a single forced seed, stream all solver logs
@@ -264,6 +284,7 @@ void main() {
             simSec = game.session.stopwatchMilliSeconds / 1000.0;
           } finally {
             FlameSolverAdapter.logCaptureBuffer = null;
+            await _disposeTestGame(game);
           }
 
           completed++;

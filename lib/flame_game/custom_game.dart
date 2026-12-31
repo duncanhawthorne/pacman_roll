@@ -16,6 +16,7 @@ import '../player_progress/player_progress.dart';
 import '../style/palette.dart';
 import '../utils/helper.dart';
 import '../utils/src/workarounds.dart';
+import 'components/ghost.dart';
 import 'custom_world.dart';
 import 'game_screen.dart';
 import 'managers/dialog_manager.dart';
@@ -115,6 +116,23 @@ class CustomGame extends Forge2DGame<CustomWorld>
   /// Cached reference enforcing the singleton instance pattern.
   static CustomGame? _instance;
 
+  bool _rebuildingForTest = false;
+
+  /// Marks this instance as being torn down for a solver test rebuild so
+  /// [onRemove] does not release global audio workarounds.
+  void prepareForTestRebuild() {
+    _rebuildingForTest = true;
+  }
+
+  /// Clears the [CustomGame] and [CustomWorld] singletons, destroys the old
+  /// Box2D world, and clears per-game ghost sprite caches. Only invoked by
+  /// solver tests (Fast Runner and `live_game_test.dart`).
+  static void disposeInstanceForTest() {
+    _instance = null;
+    CustomWorld.disposeInstanceForTest();
+    clearGhostSpriteAnimationCache();
+  }
+
   /// Holds structural metadata configuration relating to the current stage/level.
   GameLevel level;
 
@@ -139,8 +157,15 @@ class CustomGame extends Forge2DGame<CustomWorld>
   /// Manages game overlays and dialog visibility.
   late final DialogManager dialogs = DialogManager()..game = this;
 
+  SolverFastRunner? _fastRunner;
+
   /// Controller for the debug-only in-browser fast batch runner.
-  late final SolverFastRunner fastRunner = SolverFastRunner(this);
+  /// Owned by [GameScreen] when mounted in Chrome so it survives game
+  /// teardown/recreation between runs.
+  SolverFastRunner get fastRunner =>
+      _fastRunner ??= SolverFastRunner()..attachGame(this);
+
+  set fastRunner(SolverFastRunner runner) => _fastRunner = runner;
 
   /// Evaluates whether the simulation frame is ready, running, and active inside the widget tree.
   bool get isLive => !isPaused && isLoaded && isMounted && timeScale != 0;
@@ -284,7 +309,9 @@ class CustomGame extends Forge2DGame<CustomWorld>
   @override
   Future<void> onRemove() async {
     await audioController.stopAllSounds();
-    await audioController.iosWorkaround.releaseWorkaround();
+    if (!_rebuildingForTest) {
+      await audioController.iosWorkaround.releaseWorkaround();
+    }
     super.onRemove();
   }
 

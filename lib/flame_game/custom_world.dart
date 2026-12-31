@@ -51,6 +51,16 @@ class CustomWorld extends Forge2DWorld
   /// The internal singleton instance of the world.
   static CustomWorld? _instance;
 
+  /// Clears the singleton reference and destroys the underlying Box2D world.
+  /// Gated to solver test teardown/recreation so normal gameplay is unaffected.
+  static void disposeInstanceForTest() {
+    final CustomWorld? old = _instance;
+    _instance = null;
+    if (old != null && old.physicsWorld.isValid) {
+      old.physicsWorld.destroy();
+    }
+  }
+
   /// Vector tracking the directional sign of the world's gravity.
   final Vector2 gravitySign = Vector2.zero();
 
