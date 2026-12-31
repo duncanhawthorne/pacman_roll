@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flame/game.dart';
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
@@ -60,9 +61,46 @@ class _GameScreenState extends State<GameScreen> {
 
   int _gameGeneration = 0;
   bool _unmountingForRebuild = false;
+  bool _autoFastRunTriggered = false;
   CustomGame? _testRebuiltGame;
   GameLevel? _overrideLevel;
   int? _overrideMazeId;
+
+  @override
+  void initState() {
+    super.initState();
+    final int? levelNum = autoFastRunLevel;
+    if (kDebugMode && levelNum != null && levelNum >= 1 && levelNum <= 10) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || _autoFastRunTriggered) return;
+        _autoFastRunTriggered = true;
+        unawaited(_triggerAutoFastRun(levelNum));
+      });
+    }
+  }
+
+  Future<void> _triggerAutoFastRun(int levelNum) async {
+    // Wait until the initial CustomGame (including Forge2D WASM init) has
+    // finished loading before tearing it down for the first test run.
+    for (int i = 0; i < 600 && mounted; i++) {
+      final CustomGame? g = _currentGame;
+      if (g != null && g.isLoaded && g.world.isMounted) {
+        break;
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+    if (!mounted) return;
+    final int? seed = autoFastRunSeed;
+    final int runs = seed != null ? 1 : autoFastRunRuns;
+    _fastRunner
+      ..levelText = '$levelNum'
+      ..seedText = seed == null ? '' : '$seed'
+      ..runsText = '$runs'
+      ..savedBatchRunsText = '$autoFastRunRuns';
+    unawaited(
+      _fastRunner.start(levelNum: levelNum, forcedSeed: seed, runs: runs),
+    );
+  }
 
   @override
   void didUpdateWidget(covariant GameScreen oldWidget) {

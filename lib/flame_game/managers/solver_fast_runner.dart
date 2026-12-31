@@ -7,6 +7,41 @@ import '../custom_game.dart';
 import '../game_screen.dart';
 import 'solver/flame_solver_adapter.dart';
 
+/// Debug-only auto-run configuration for rapid Chrome hot-restart iteration.
+///
+/// Enable either via `--dart-define` flags on `flutter run -d chrome`:
+///   --dart-define=AUTO_FAST_LEVEL=9
+///   --dart-define=AUTO_FAST_SEED=1900   (optional; omit for a batch)
+///   --dart-define=AUTO_FAST_RUNS=10     (optional; default 10)
+///
+/// Or by temporarily setting the in-code overrides below before sending `R`
+/// (hot restart) so level/seed/runs can be changed without restarting Chrome.
+const int? kAutoFastRunLevelOverride = null;
+const int? kAutoFastRunSeedOverride = null;
+const int? kAutoFastRunRunsOverride = null;
+
+int? get autoFastRunLevel {
+  if (!kDebugMode) return null;
+  if (kAutoFastRunLevelOverride != null) return kAutoFastRunLevelOverride;
+  const String raw = String.fromEnvironment('AUTO_FAST_LEVEL');
+  return raw.isEmpty ? null : int.tryParse(raw);
+}
+
+int? get autoFastRunSeed {
+  if (!kDebugMode) return null;
+  if (kAutoFastRunSeedOverride != null) return kAutoFastRunSeedOverride;
+  const String raw = String.fromEnvironment('AUTO_FAST_SEED');
+  return raw.isEmpty ? null : int.tryParse(raw);
+}
+
+int get autoFastRunRuns {
+  if (kAutoFastRunRunsOverride != null) {
+    return kAutoFastRunRunsOverride!.clamp(1, 50);
+  }
+  const String raw = String.fromEnvironment('AUTO_FAST_RUNS');
+  return (int.tryParse(raw) ?? 10).clamp(1, 50);
+}
+
 /// Persistent controller for the debug-only in-browser fast batch runner.
 ///
 /// Owned by [GameScreen] so it survives full [CustomGame] + [CustomWorld]

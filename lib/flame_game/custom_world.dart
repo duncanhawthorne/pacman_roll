@@ -56,7 +56,7 @@ class CustomWorld extends Forge2DWorld
   static void disposeInstanceForTest() {
     final CustomWorld? old = _instance;
     _instance = null;
-    if (old != null && old.physicsWorld.isValid) {
+    if (old != null && old.isLoaded && old.physicsWorld.isValid) {
       old.physicsWorld.destroy();
     }
   }
