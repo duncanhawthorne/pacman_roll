@@ -1,7 +1,7 @@
 // Headless Forge2D mini-maze regression suite.
 // For fast repeat runs (skipping native C++ hook recompilation on Windows),
 // see `test/solver/README.md`.
-import 'package:flame/components.dart';
+import 'package:flame_forge2d/flame_forge2d.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pacman_roll/flame_game/maze/maze_layout.dart';
 import 'package:pacman_roll/flame_game/maze/mini_test_mazes.dart';
@@ -70,6 +70,10 @@ void _expectAtLeastWins({
 }
 
 void main() {
+  setUpAll(() async {
+    await initializeForge2D();
+  });
+
   group('Mini-maze headless solver suite (9/10 gate)', () {
     for (final MiniTestMaze m in miniTestMazes) {
       test(m.testName, () {

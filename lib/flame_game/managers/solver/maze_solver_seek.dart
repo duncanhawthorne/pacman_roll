@@ -97,7 +97,9 @@ extension _MazeSolverSeek on MazeSolver {
         : (earlySprint ? 18.0 : (_adapter.homingGhosts ? 10.5 : 9.5));
     final int activeGhostCount = _dangerousGhosts().length;
     if (activeGhostCount >= 10) {
-      final double crowdedStraight = _adapter.homingGhosts ? 9.0 : 7.8;
+      final double crowdedStraight = _lastMacroPhase == 'open'
+          ? 13.0
+          : (_adapter.homingGhosts ? 9.0 : 8.8);
       cruiseLimit = min(cruiseLimit, stepsToTurn <= 3 ? 6.5 : crowdedStraight);
     }
     if (nextLegAngle != null && !wallStopTurn && stepsToTurn <= 8) {
@@ -384,12 +386,14 @@ extension _MazeSolverSeek on MazeSolver {
           gxSum += g.position.x - pacPos.x;
           gySum += g.position.y - pacPos.y;
         }
+        final bool botInverted = _lastMacroPhase == 'bot' && pacRowNow >= 14;
         if (multiSpawner &&
-            _lastMacroPhase == 'bot' &&
+            botInverted &&
             ux.abs() > 0.8 &&
             gySum <= bw * 2.0 * activeGhosts.length) {
-          // In 'bot' phase, keep gravity tilted slightly UP while sweeping
-          // horizontal corridors so ghosts stay trapped in the empty top half.
+          // In 'bot' phase once Pacman has descended into the bottom half, keep
+          // gravity tilted slightly UP while sweeping horizontal corridors so
+          // ghosts stay trapped in the empty top half.
           herdSign = (-1.0 * ny).sign;
         } else {
           final double perpDot = gxSum * nx + gySum * ny;
@@ -398,7 +402,8 @@ extension _MazeSolverSeek on MazeSolver {
           }
         }
       } else if (ux.abs() > 0.8) {
-        final double targetY = _lastMacroPhase == 'bot' ? -1.0 : 1.0;
+        final bool botInverted = _lastMacroPhase == 'bot' && pacRowNow >= 14;
+        final double targetY = botInverted ? -1.0 : 1.0;
         herdSign = (targetY * ny).sign;
       }
 

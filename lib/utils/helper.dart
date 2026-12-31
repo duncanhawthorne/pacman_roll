@@ -6,7 +6,12 @@ import 'package:logging/logging.dart';
 /// This file has utilities used by other bits of code
 
 /// Universal source for random calculations.
-final Random random = Random();
+Random random = Random();
+
+/// Re-seeds the global [random] generator for reproducible test runs.
+void reseedRandom(int seed) {
+  random = Random(seed);
+}
 
 final Logger _globalLog = Logger('GL');
 

@@ -97,6 +97,11 @@ extension _MazeSolverMacro on MazeSolver {
 
     if (_adapter.useScriptedOpening) {
       _advanceOpeningRoute(pacCell, pelletByCell, midC, isNearCage);
+      if (topRem == 0 ||
+          _elapsedSec > 35.0 ||
+          (pacCell.$1 > topHalfMaxRow + 2 && _elapsedSec > 12.0)) {
+        _openingWaypointIdx = _activeOpeningRoute.length;
+      }
     }
     final int deaths = _adapter.deaths;
     final List<(int, int)> openRoute = _activeOpeningRoute;
@@ -104,7 +109,7 @@ extension _MazeSolverMacro on MazeSolver {
         _adapter.useScriptedOpening &&
         deaths == 0 &&
         _openingWaypointIdx < openRoute.length;
-    final String macroPhase = inOpening ? 'open' : (topRem > 0 ? 'top' : 'bot');
+    String macroPhase = inOpening ? 'open' : (topRem > 0 ? 'top' : 'bot');
     _lastMacroPhase = macroPhase;
 
     if (macroPhase == 'open') {
@@ -119,6 +124,11 @@ extension _MazeSolverMacro on MazeSolver {
       })?
       openRes = _tryOpeningRouteTarget(pacCell, bfs, ghostDist);
       if (openRes != null) return openRes;
+      // Opening waypoint was blocked by ghosts: fall through into `'top'` or
+      // `'bot'` so top-down cage attack and bottom-half inverted high ground
+      // remain active.
+      macroPhase = topRem > 0 ? 'top' : 'bot';
+      _lastMacroPhase = macroPhase;
     }
 
     if (_adapter.useScriptedOpening &&
@@ -230,6 +240,16 @@ extension _MazeSolverMacro on MazeSolver {
               ? 28.0
               : -24.0;
         }
+        // When Pacman is already in the bottom half (e.g. pushed down by
+        // evasion), don't starve trying to climb back through a wall of ghosts
+        // for a few top stragglers — eat local bottom-half pellets instead.
+        if (pacCell.$1 > topHalfMaxRow + 4) {
+          final double hunger = _elapsedSec - _lastPelletEatSec;
+          if (hunger >= 4.0) {
+            return cell.$1 <= topHalfMaxRow ? 0.0 : 8.0;
+          }
+          return cell.$1 <= topHalfMaxRow ? 14.0 : -4.0;
+        }
         return cell.$1 <= topHalfMaxRow ? 32.0 : -45.0;
       }
       if (macroPhase == 'bot') {
@@ -237,9 +257,22 @@ extension _MazeSolverMacro on MazeSolver {
           return (_adapter.homingGhosts || cageCellSafeNow(cell)) ? 8.0 : -24.0;
         }
         if (_adapter.multipleSpawningGhosts) {
-          // Bottom-up sweep: clear row 29 and bottom corners first while
-          // ghost count is low, then work upward while trapping ghosts in the
-          // empty top half (works on both fixed-spawner L3-L6 and homing L7-L10).
+          if (!_adapter.homingGhosts) {
+            // Top-down sweep within the bottom half on fixed-spawner levels
+            // (L3-L6): as ghost count grows past 60+, ghosts packed in the
+            // empty top half overflow into row 20 first. Clear rows 15..21
+            // while ghost count is still low, saving row 29 (farthest from
+            // the top pack under UP gravity) for last.
+            if (cell.$1 <= midR + 6) {
+              return 28.0;
+            }
+            if (cell.$1 <= _rows - 6) {
+              return 20.0;
+            }
+            return 12.0;
+          }
+          // Bottom-up sweep on homing levels (L7-L10): clear row 29 and
+          // bottom corners first while ghost count is low.
           if (cell.$1 >= _rows - 4) {
             return ghostCount <= 14 ? 32.0 : 22.0;
           }

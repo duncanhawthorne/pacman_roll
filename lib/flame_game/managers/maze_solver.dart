@@ -171,6 +171,8 @@ class MazeSolver extends BaseComponent
   // --- Stuck detection & brief homing corner-funnel budget ---
   final Vector2 _lastProgressPos = Vector2.zero();
   double _stuckElapsed = 0;
+  final Vector2 _lastStationaryPos = Vector2.zero();
+  double _stationarySec = 0;
   double _recoveryRemaining = 0;
   double _recoveryAngle = 0;
   double _funnelPauseSec = 0;
@@ -243,6 +245,8 @@ class MazeSolver extends BaseComponent
     _elapsedSec = 0;
     _lastProgressPos.setZero();
     _stuckElapsed = 0;
+    _lastStationaryPos.setZero();
+    _stationarySec = 0;
     _recoveryRemaining = 0;
     _recoveryAngle = 0;
     _funnelPauseSec = 0;
@@ -376,6 +380,8 @@ class MazeSolver extends BaseComponent
       _pacVelBlocks.setZero();
       _recentTrail.clear();
       _stuckElapsed = 0;
+      _lastStationaryPos.setZero();
+      _stationarySec = 0;
       _recoveryRemaining = 0;
       _funnelPauseSec = 0;
       _funnelCooldownSec = 0;
@@ -386,6 +392,14 @@ class MazeSolver extends BaseComponent
       _currentAngle = 0;
       _preferredRotDir = 0;
       return;
+    }
+
+    if (pac.position.distanceTo(_lastStationaryPos) <
+        _stuckDistanceBlocks * bw) {
+      _stationarySec += dt;
+    } else {
+      _lastStationaryPos.setFrom(pac.position);
+      _stationarySec = 0;
     }
 
     // Stuck detection: only run blind stuck-recovery nudge when no ghost is

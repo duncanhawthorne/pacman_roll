@@ -192,8 +192,15 @@ extension _MazeSolverOpening on MazeSolver {
     final (int, int) rawOpenWp = route[_openingWaypointIdx];
     final (int, int) openTarget = _nearestPassable(rawOpenWp.$1, rawOpenWp.$2);
     final int minWpGhostDist = _adapter.homingGhosts ? 3 : 5;
-    if (bfs.dist[openTarget.$1][openTarget.$2] <= 0 ||
-        ghostDist[openTarget.$1][openTarget.$2] < minWpGhostDist) {
+    ({List<List<int>> dist, List<List<(int, int)?>> parent}) activeBfs = bfs;
+    int distToTarget = activeBfs.dist[openTarget.$1][openTarget.$2];
+    if (distToTarget <= 0) {
+      activeBfs = _runBfs(pacCell, ghostDist, minSafeGhostDist: -1);
+      distToTarget = activeBfs.dist[openTarget.$1][openTarget.$2];
+    }
+    if (distToTarget <= 0 ||
+        (ghostDist[openTarget.$1][openTarget.$2] < minWpGhostDist &&
+            distToTarget <= 5)) {
       return null;
     }
     _lastStrategyTag = 'open';
@@ -207,14 +214,18 @@ extension _MazeSolverOpening on MazeSolver {
     _secondaryBlockCells.clear();
     _primaryBlockWeight = 20.0;
     _secondaryBlockWeight = 0.0;
-    final (int, int) wp = _waypointAlongPath(pacCell, openTarget, bfs.parent);
+    final (int, int) wp = _waypointAlongPath(
+      pacCell,
+      openTarget,
+      activeBfs.parent,
+    );
     final ({
       int stepsToTurn,
       bool doubleTurnAhead,
       double? nextLegAngle,
       bool wallStopTurn,
     })
-    turn = _turnProfile(pacCell, openTarget, bfs.parent);
+    turn = _turnProfile(pacCell, openTarget, activeBfs.parent);
     int stepsToTurn = turn.stepsToTurn;
     double? nextLegAngle = turn.nextLegAngle;
     bool wallStopTurn = turn.wallStopTurn;
@@ -230,7 +241,7 @@ extension _MazeSolverOpening on MazeSolver {
       final int nextDr = dR.abs() >= dC.abs() ? dR.sign : 0;
       final int nextDc = dC.abs() > dR.abs() ? dC.sign : 0;
       if ((nextDr != 0 || nextDc != 0) && (nextDr != aR || nextDc != aC)) {
-        stepsToTurn = bfs.dist[openTarget.$1][openTarget.$2];
+        stepsToTurn = distToTarget;
         nextLegAngle = atan2(-nextDc.toDouble(), nextDr.toDouble());
         final int beyondR = openTarget.$1 + aR;
         final int beyondC = (openTarget.$2 + aC + _cols) % _cols;

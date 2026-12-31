@@ -6,6 +6,7 @@ import 'package:pacman_roll/flame_game/managers/solver/solver_world_adapter.dart
 import 'package:pacman_roll/flame_game/maze/maze.dart';
 import 'package:pacman_roll/flame_game/maze/maze_dimensions.dart';
 import 'package:pacman_roll/flame_game/maze/maze_layout.dart';
+import 'package:pacman_roll/flame_game/maze/maze_physics_factory.dart';
 import 'package:pacman_roll/flame_game/maze/maze_tiles.dart';
 import 'package:pacman_roll/level_selection/levels.dart';
 
@@ -140,20 +141,12 @@ class HeadlessWorld implements SolverWorldAdapter {
     final Body ground = _physicsWorld.createBody(
       BodyDef(type: BodyType.static),
     );
-    final double bw = blockWidth;
-    final ShapeDef wallDef = ShapeDef(
-      material: SurfaceMaterial(friction: 0, restitution: 0),
-      density: 1.0,
-    );
-    for (int i = 0; i < layout.length; i++) {
-      for (int j = 0; j < layout.lengthH; j++) {
-        if (!layout.wallAt(i, j)) continue;
-        final Vector2 center = locationOfIJ(i, j);
-        ground.createShape(
-          Polygon.offsetBox(bw / 2.0, bw / 2.0, center: center),
-          wallDef,
-        );
-      }
+    final List<ShapeSpec> specs = MazePhysicsFactory(
+      layout: layout,
+      dimensions: dimensions,
+    ).wallShapeSpecs();
+    for (final ShapeSpec spec in specs) {
+      ground.createShape(spec.geometry, spec.definition);
     }
   }
 
@@ -294,7 +287,7 @@ class HeadlessWorld implements SolverWorldAdapter {
   double nextJitteredDt() => (1.0 / 60.0) + (_rng.nextDouble() * 0.004 - 0.002);
 
   void _wrapBody(Body body) {
-    final double halfW = (layout.lengthH * blockWidth) / 2.0;
+    final double halfW = dimensions.mazeHalfWidthPhysics;
     final Vector2 p = body.position;
     if (p.x < -halfW) {
       body.setTransform(Vector2(p.x + halfW * 2.0, p.y), Rot.fromAngle(0));
@@ -357,13 +350,15 @@ class HeadlessWorld implements SolverWorldAdapter {
     }
 
     final Vector2 pacPos = _pacBody.position;
-    final double collectDistSq = (blockWidth * 0.95) * (blockWidth * 0.95);
+    final double miniCollectDistSq = blockWidth * blockWidth;
+    final double superCollectDistSq = (blockWidth * 1.4) * (blockWidth * 1.4);
     for (final _SimPellet p in _pellets) {
       if (p.collected) continue;
-      if (pacPos.distanceToSquared(p.position) <= collectDistSq) {
+      final double limitSq = p.isSuper ? superCollectDistSq : miniCollectDistSq;
+      if (pacPos.distanceToSquared(p.position) <= limitSq) {
         p.collected = true;
         if (p.isSuper) {
-          _scaredRemaining = 7.0;
+          _scaredRemaining = 6.0;
           for (final _SimGhost g in _ghosts) {
             if (!g.isSpawning) g.isScared = true;
           }
@@ -371,7 +366,9 @@ class HeadlessWorld implements SolverWorldAdapter {
       }
     }
 
-    final double hitDistSq = (spriteWidth * 0.90) * (spriteWidth * 0.90);
+    // Matches Flame CircleHitbox(radius: spriteWidth / 2) on both Pacman and
+    // Ghost: collision fires when center distance <= spriteWidth.
+    final double hitDistSq = spriteWidth * spriteWidth;
     for (final _SimGhost g in _ghosts) {
       if (g.isSpawning) continue;
       if (pacPos.distanceToSquared(g.body.position) <= hitDistSq) {
@@ -412,27 +409,49 @@ int? get solverSeedOverride {
 typedef HeadlessSimResult = ({
   int seed,
   bool won,
+  bool wallTimedOut,
   int deaths,
   int remainingPellets,
   double elapsedSec,
+  double wallSec,
   int funnels,
   List<String> logs,
 });
 
-HeadlessSimResult runHeadlessSimulation(HeadlessWorld world) {
+HeadlessSimResult runHeadlessSimulation(
+  HeadlessWorld world, {
+  double maxWallSeconds = 30.0,
+}) {
   final MazeSolver solver = MazeSolver.headless(world);
+  final Stopwatch wallClock = Stopwatch()..start();
+  final int maxWallMs = (maxWallSeconds * 1000).round();
+  bool wallTimedOut = false;
+  int ticks = 0;
   try {
     while (!world.isDone) {
       final double dt = world.nextJitteredDt();
       solver.update(dt);
       world.step(dt);
+      ticks++;
+      if ((ticks & 0x3F) == 0 && wallClock.elapsedMilliseconds >= maxWallMs) {
+        wallTimedOut = true;
+        world.logLine(
+          '[SLV WALL_TIMEOUT L${world.level.number} seed=${world.seed} '
+          'wall=${(wallClock.elapsedMilliseconds / 1000.0).toStringAsFixed(1)}s '
+          'sim=${world.elapsedSec.toStringAsFixed(1)}s '
+          'rem=${world.remainingPellets} d=${world.deaths}]',
+        );
+        break;
+      }
     }
     return (
       seed: world.seed,
-      won: world.isWon,
+      won: !wallTimedOut && world.isWon,
+      wallTimedOut: wallTimedOut,
       deaths: world.deaths,
       remainingPellets: world.remainingPellets,
       elapsedSec: world.elapsedSec,
+      wallSec: wallClock.elapsedMilliseconds / 1000.0,
       funnels: solver.funnelTriggers,
       logs: List<String>.unmodifiable(world.logs),
     );

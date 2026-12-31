@@ -1,0 +1,307 @@
+// Live-game headless Chrome test suite.
+// Runs the EXACT production CustomGame + CustomWorld + Pacman + Ghosts +
+// Pellets + MazeSolver + DeathReset + DragRotation code inside headless Chrome.
+//
+// Run Level 6 in headless Chrome:
+//   fvm flutter test --no-pub --platform chrome -r expanded --dart-define=SOLVER_LEVEL=6 test/solver/live_game_test.dart
+//
+// Optional overrides:
+//   --dart-define=SOLVER_LEVEL=6    (single level 1..10, default: all 1..10)
+//   --dart-define=SOLVER_RUNS=3     (runs per level, default: 10)
+//   --dart-define=SOLVER_SEED=1600  (reproduce one exact seeded run)
+@Tags(<String>['live-chrome'])
+library;
+
+import 'dart:async';
+import 'dart:ui' as ui;
+
+import 'package:flame_forge2d/flame_forge2d.dart';
+import 'package:flutter/widgets.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:pacman_roll/app_lifecycle/app_lifecycle.dart';
+import 'package:pacman_roll/audio/audio_controller.dart';
+import 'package:pacman_roll/flame_game/custom_game.dart';
+import 'package:pacman_roll/flame_game/game_screen.dart';
+import 'package:pacman_roll/flame_game/managers/solver/flame_solver_adapter.dart';
+import 'package:pacman_roll/flame_game/maze/maze.dart';
+import 'package:pacman_roll/level_selection/levels.dart';
+import 'package:pacman_roll/player_progress/player_progress.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+int? get _solverLevelOverride {
+  const String raw = String.fromEnvironment('SOLVER_LEVEL');
+  if (raw.isEmpty) return null;
+  return int.tryParse(raw);
+}
+
+int get _solverRuns {
+  const String raw = String.fromEnvironment('SOLVER_RUNS');
+  if (raw.isEmpty) return 10;
+  return int.tryParse(raw) ?? 10;
+}
+
+int? get _solverSeedOverride {
+  const String raw = String.fromEnvironment('SOLVER_SEED');
+  if (raw.isEmpty) return null;
+  return int.tryParse(raw);
+}
+
+Future<void> _pumpGameLifecycle(CustomGame game, {int steps = 20}) async {
+  for (int i = 0; i < steps; i++) {
+    game.update(0);
+    await Future<void>.delayed(Duration.zero);
+  }
+}
+
+Future<void> _seedStubImages(CustomGame game) async {
+  final ui.PictureRecorder recorder = ui.PictureRecorder();
+  ui.Canvas(recorder).drawRect(const Rect.fromLTWH(0, 0, 1, 1), Paint());
+  final ui.Picture picture = recorder.endRecording();
+  final ui.Image stub = await picture.toImage(1, 1);
+  for (final String name in const <String>[
+    'eyes.png',
+    'ghost1.png',
+    'ghost2.png',
+    'ghost3.png',
+    'ghostscared1.png',
+    'ghostscared2.png',
+  ]) {
+    game.images.add(name, stub);
+    game.images.add('assets/images/$name', stub);
+  }
+}
+
+void main() {
+  AudioController? audioController;
+  PlayerProgress? playerProgress;
+  AppLifecycleStateNotifier? lifecycleNotifier;
+  CustomGame? sharedGame;
+
+  setUpAll(() async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    await initializeForge2D();
+    audioController = AudioController()..forceMute = true;
+    playerProgress = PlayerProgress();
+    lifecycleNotifier = AppLifecycleStateNotifier(AppLifecycleState.resumed);
+  });
+
+  final int? forcedLevel = _solverLevelOverride;
+  final List<int> levelsToRun = forcedLevel != null
+      ? <int>[forcedLevel]
+      : List<int>.generate(10, (int i) => i + 1);
+
+  group('Live CustomGame headless Chrome suite', () {
+    for (final int levelNum in levelsToRun) {
+      test('Level $levelNum ($_solverRuns live runs)', () async {
+        final int? forcedSeed = _solverSeedOverride;
+        final List<int> seeds = forcedSeed != null
+            ? <int>[forcedSeed]
+            : List<int>.generate(
+                _solverRuns,
+                (int i) => 1000 + levelNum * 100 + i,
+              );
+        final int runCount = seeds.length;
+        final int minWins = forcedSeed != null ? 1 : (runCount * 0.8).ceil();
+        final int maxFailures = runCount - minWins;
+        const double maxSimSeconds = 120.0;
+        const double maxWallSeconds = 30.0;
+        const double baseDt = 1.0 / 60.0;
+
+        if (sharedGame == null) {
+          final CustomGame g = CustomGame(
+            level: levels.getLevel(levelNum),
+            mazeId: Maze.defaultMazeId,
+            playerProgress: playerProgress!,
+            audioController: audioController!,
+            appLifecycleStateNotifier: lifecycleNotifier!,
+          );
+          for (final String key in const <String>[
+            GameScreen.loseDialogKey,
+            GameScreen.wonDialogKey,
+            GameScreen.startDialogKey,
+            GameScreen.tutorialDialogKey,
+            GameScreen.resetDialogKey,
+            GameScreen.beginDialogKey,
+            GameScreen.topOverlayKey,
+            GameScreen.debugDialogKey,
+          ]) {
+            g.overlays.addEntry(key, (_, _) => const SizedBox.shrink());
+          }
+          await _seedStubImages(g);
+          g.onGameResize(Vector2(600, 600));
+          // ignore: invalid_use_of_internal_member
+          await g.load();
+          // ignore: invalid_use_of_internal_member
+          g.mount();
+          // Pump lifecycle events until the world and all wrappers mount.
+          for (int i = 0; i < 200 && !g.world.isMounted; i++) {
+            g.update(0);
+            await Future<void>.delayed(const Duration(milliseconds: 5));
+          }
+          expect(
+            g.world.isMounted,
+            isTrue,
+            reason: 'CustomWorld failed to mount',
+          );
+          await _pumpGameLifecycle(g, steps: 20);
+          sharedGame = g;
+        }
+        final CustomGame game = sharedGame!;
+
+        int wins = 0;
+        int completed = 0;
+        int totalDeaths = 0;
+        int totalRem = 0;
+        double totalSimSec = 0;
+        final List<int> failedSeeds = <int>[];
+        List<String>? firstFailureLogs;
+        String? firstFailureHeader;
+
+        for (final int seed in seeds) {
+          // Drain any leftover lifecycle events from the previous run before
+          // re-seeding so each seeded run starts from a clean state.
+          await _pumpGameLifecycle(game, steps: 10);
+          final List<String> logs = <String>[];
+          // When debugging a single forced seed, stream all solver logs
+          // directly to the console instead of buffering only for failures.
+          FlameSolverAdapter.logCaptureBuffer = forcedSeed != null
+              ? null
+              : logs;
+
+          bool won = false;
+          bool wallTimedOut = false;
+          int rem = 0;
+          int deaths = 0;
+          double simSec = 0;
+          double wallSec = 0;
+
+          try {
+            game.dialogs.clean();
+            game.level = levels.getLevel(levelNum);
+            // Reset arms the exact same global `random` + dt jitter RNGs via
+            // CustomGame.armDeterministicRun(seed: seed) as main Chrome mode.
+            final Future<void> resetFuture = game.reset(
+              deterministicSeed: seed,
+            );
+            bool resetDone = false;
+            unawaited(resetFuture.whenComplete(() => resetDone = true));
+            while (!resetDone) {
+              game.update(0);
+              await Future<void>.delayed(Duration.zero);
+            }
+            await resetFuture;
+            await _pumpGameLifecycle(game, steps: 10);
+
+            // Transition through levelChooseScreen -> gaming so _startGame()
+            // runs identically to pressing Play in the live UI.
+            game
+              ..playState = PlayState.levelChooseScreen
+              ..playState = PlayState.gaming;
+
+            final Stopwatch wallClock = Stopwatch()..start();
+            double elapsedSim = 0;
+            int step = 0;
+            int prevGhostChildren = game.world.ghosts.children.length;
+            while (!game.session.isWonOrLost &&
+                elapsedSim < maxSimSeconds &&
+                wallClock.elapsedMilliseconds < maxWallSeconds * 1000) {
+              // When kDeterministicTimestepEnabled is true, CustomGame.update
+              // pulls nextDeterministicDt() internally; otherwise pull it here.
+              final double stepDt = kDeterministicTimestepEnabled
+                  ? baseDt
+                  : game.nextDeterministicDt();
+              game.update(stepDt);
+              elapsedSim += baseDt;
+              step++;
+              // Flush microtasks every frame, and also yield one event-loop
+              // turn whenever a new ghost is spawned so its async onLoad()
+              // completes before the next frame just like main Chrome's rAF.
+              for (int m = 0; m < 8; m++) {
+                await Future<void>.value();
+              }
+              final int ghostChildren = game.world.ghosts.children.length;
+              if (ghostChildren != prevGhostChildren || step % 60 == 0) {
+                prevGhostChildren = ghostChildren;
+                await Future<void>.delayed(Duration.zero);
+              }
+            }
+            wallClock.stop();
+            wallSec = wallClock.elapsedMilliseconds / 1000.0;
+            wallTimedOut =
+                !game.session.isWonOrLost &&
+                wallClock.elapsedMilliseconds >= maxWallSeconds * 1000;
+            won = game.world.pellets.winState;
+            rem = game.world.pellets.pelletsRemainingNotifier.value;
+            deaths = game.session.numberOfDeathsNotifier.value;
+            simSec = game.session.stopwatchMilliSeconds / 1000.0;
+          } finally {
+            FlameSolverAdapter.logCaptureBuffer = null;
+          }
+
+          completed++;
+          if (won) {
+            wins++;
+          } else {
+            failedSeeds.add(seed);
+            if (firstFailureLogs == null) {
+              firstFailureLogs = logs;
+              firstFailureHeader =
+                  'LIVE L$levelNum FAILED seed=$seed rem=$rem d=$deaths '
+                  't=${simSec.toStringAsFixed(1)}s '
+                  'wall=${wallSec.toStringAsFixed(1)}s';
+            }
+          }
+          totalDeaths += deaths;
+          totalRem += rem;
+          totalSimSec += simSec;
+
+          final String status = won
+              ? 'WIN'
+              : (wallTimedOut ? 'WALL_TIMEOUT' : 'FAIL');
+          // ignore: avoid_print
+          print(
+            '  [LIVE L$levelNum $completed/$runCount seed=$seed] $status '
+            'wall=${wallSec.toStringAsFixed(1)}s '
+            'sim=${simSec.toStringAsFixed(1)}s rem=$rem d=$deaths',
+          );
+
+          if (failedSeeds.length > maxFailures) {
+            break;
+          }
+        }
+
+        final String seedsStr = forcedSeed != null
+            ? 'seed=$forcedSeed'
+            : 'seeds=${seeds.first}..${seeds.last}';
+        final String failStr = failedSeeds.isEmpty
+            ? ''
+            : ' failedSeeds=$failedSeeds';
+        // ignore: avoid_print
+        print(
+          '[LIVE L$levelNum] wins=$wins/$completed ($seedsStr) '
+          'avgDeaths=${(totalDeaths / completed).toStringAsFixed(2)} '
+          'avgRem=${(totalRem / completed).toStringAsFixed(1)} '
+          'avgTime=${(totalSimSec / completed).toStringAsFixed(1)}s$failStr',
+        );
+
+        if (wins < minWins && firstFailureLogs != null) {
+          // ignore: avoid_print
+          print(
+            '--- [$firstFailureHeader] ---\n'
+            '${firstFailureLogs.join('\n')}\n'
+            '--- [END $firstFailureHeader] ---',
+          );
+        }
+
+        expect(
+          wins,
+          greaterThanOrEqualTo(minWins),
+          reason:
+              'Live Chrome Level $levelNum won $wins/$runCount '
+              '(expected >= $minWins$failStr)',
+        );
+      }, timeout: const Timeout(Duration(minutes: 6)));
+    }
+  });
+}

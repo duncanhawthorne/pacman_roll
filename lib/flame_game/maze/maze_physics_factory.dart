@@ -109,17 +109,14 @@ class MazePhysicsFactory {
     );
   }
 
-  /// Generates the static walls of the maze, both their physical bodies and visuals.
-  List<Component> walls({
-    bool includeGround = true,
-    bool includeVisualWalls = true,
-  }) {
+  /// Returns the exact Box2D [ShapeSpec] list for all static maze walls
+  /// (merged horizontal/vertical bars and rounded corner circles), shared by
+  /// both the live Flame world and headless physics tests.
+  List<ShapeSpec> wallShapeSpecs() {
     final List<ShapeSpec> shapeSpecs = <ShapeSpec>[];
-    final List<Component> result = <Component>[];
     final double scale = _dimensions.blockWidth;
     final Vector2 center = Vector2.zero();
     final Vector2 bigBlockCenter = Vector2.zero();
-    final Vector2 bigBlockSize = Vector2.zero();
     for (int i = 0; i < _layout.length; i++) {
       for (int j = 0; j < _layout.lengthH; j++) {
         _dimensions.locationOfIJ(i, j, output: center);
@@ -128,12 +125,6 @@ class MazePhysicsFactory {
             shapeSpecs.add(
               _shapeSpecCircle(position: center, radius: scale / 2),
             );
-            result.add(
-              WallCircleVisual(
-                position: center,
-                radius: scale / 2 * _mazeInnerWallWidthFactor,
-              ),
-            );
           }
           if (!_layout.wallAt(i, j - 1)) {
             final int width = _bigBlockWidth(i, j);
@@ -141,21 +132,11 @@ class MazePhysicsFactory {
               bigBlockCenter
                 ..setFrom(center)
                 ..x += scale * width / 2;
-              bigBlockSize.setValues(
-                scale * (width + _pixelationBuffer),
-                scale * _mazeInnerWallWidthFactor,
-              );
               shapeSpecs.add(
                 _shapeSpecBlock(
                   position: bigBlockCenter,
                   width: scale * (width + _pixelationBuffer),
                   height: scale,
-                ),
-              );
-              result.add(
-                WallRectangleVisual(
-                  position: bigBlockCenter,
-                  size: bigBlockSize,
                 ),
               );
             }
@@ -166,10 +147,6 @@ class MazePhysicsFactory {
               bigBlockCenter
                 ..setFrom(center)
                 ..y += scale * height / 2;
-              bigBlockSize.setValues(
-                scale * _mazeInnerWallWidthFactor,
-                scale * (height + _pixelationBuffer),
-              );
               shapeSpecs.add(
                 _shapeSpecBlock(
                   position: bigBlockCenter,
@@ -177,40 +154,97 @@ class MazePhysicsFactory {
                   height: scale * (height + _pixelationBuffer),
                 ),
               );
-              result.add(
-                WallRectangleVisual(
-                  position: bigBlockCenter,
-                  size: bigBlockSize,
-                ),
-              );
-            }
-          }
-          if (_topLeftOfBigBlock(i, j)) {
-            final int width = _bigBlockWidth(i, j, singleHeight: false);
-            final int height = _bigBlockHeight(i, j, singleWidth: false);
-            if (width > 0 && height > 0) {
-              bigBlockCenter
-                ..setFrom(center)
-                ..x += scale * width / 2
-                ..y += scale * height / 2;
-              bigBlockSize.setValues(scale * width, scale * height);
-              result.add(
-                WallRectangleVisual(
-                  position: bigBlockCenter,
-                  size: bigBlockSize,
-                ),
-              );
             }
           }
         }
       }
     }
-    if (!includeVisualWalls) {
-      result.clear();
+    return shapeSpecs;
+  }
+
+  /// Generates the static walls of the maze, both their physical bodies and visuals.
+  List<Component> walls({
+    bool includeGround = true,
+    bool includeVisualWalls = true,
+  }) {
+    final List<Component> result = <Component>[];
+    final double scale = _dimensions.blockWidth;
+    final Vector2 center = Vector2.zero();
+    final Vector2 bigBlockCenter = Vector2.zero();
+    final Vector2 bigBlockSize = Vector2.zero();
+    if (includeVisualWalls) {
+      for (int i = 0; i < _layout.length; i++) {
+        for (int j = 0; j < _layout.lengthH; j++) {
+          _dimensions.locationOfIJ(i, j, output: center);
+          if (_layout.wallAt(i, j)) {
+            if (_layout.circleAt(i, j)) {
+              result.add(
+                WallCircleVisual(
+                  position: center,
+                  radius: scale / 2 * _mazeInnerWallWidthFactor,
+                ),
+              );
+            }
+            if (!_layout.wallAt(i, j - 1)) {
+              final int width = _bigBlockWidth(i, j);
+              if (width > 0) {
+                bigBlockCenter
+                  ..setFrom(center)
+                  ..x += scale * width / 2;
+                bigBlockSize.setValues(
+                  scale * (width + _pixelationBuffer),
+                  scale * _mazeInnerWallWidthFactor,
+                );
+                result.add(
+                  WallRectangleVisual(
+                    position: bigBlockCenter,
+                    size: bigBlockSize,
+                  ),
+                );
+              }
+            }
+            if (!_layout.wallAt(i - 1, j)) {
+              final int height = _bigBlockHeight(i, j);
+              if (height > 0) {
+                bigBlockCenter
+                  ..setFrom(center)
+                  ..y += scale * height / 2;
+                bigBlockSize.setValues(
+                  scale * _mazeInnerWallWidthFactor,
+                  scale * (height + _pixelationBuffer),
+                );
+                result.add(
+                  WallRectangleVisual(
+                    position: bigBlockCenter,
+                    size: bigBlockSize,
+                  ),
+                );
+              }
+            }
+            if (_topLeftOfBigBlock(i, j)) {
+              final int width = _bigBlockWidth(i, j, singleHeight: false);
+              final int height = _bigBlockHeight(i, j, singleWidth: false);
+              if (width > 0 && height > 0) {
+                bigBlockCenter
+                  ..setFrom(center)
+                  ..x += scale * width / 2
+                  ..y += scale * height / 2;
+                bigBlockSize.setValues(scale * width, scale * height);
+                result.add(
+                  WallRectangleVisual(
+                    position: bigBlockCenter,
+                    size: bigBlockSize,
+                  ),
+                );
+              }
+            }
+          }
+        }
+      }
     }
     if (includeGround) {
       //FIXME ordering workaround to priority being ineffective
-      result.insert(0, WallGround(shapeSpecs: shapeSpecs));
+      result.insert(0, WallGround(shapeSpecs: wallShapeSpecs()));
     }
     return result;
   }

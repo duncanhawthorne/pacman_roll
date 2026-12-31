@@ -133,8 +133,17 @@ class FlameSolverAdapter implements SolverWorldAdapter {
     world.dragRotate.setMazeAngle(angle);
   }
 
+  /// Optional sink for capturing solver telemetry in tests instead of printing
+  /// every tick to the console.
+  static List<String>? logCaptureBuffer;
+
   @override
   void logLine(String message) {
-    debugPrint(message);
+    final List<String>? sink = logCaptureBuffer;
+    if (sink != null) {
+      sink.add(message);
+    } else {
+      debugPrint(message);
+    }
   }
 }

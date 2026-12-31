@@ -57,6 +57,18 @@ const int kFastSimFrameBudgetMs = 200;
 const double kFastSimDtJitterSec = 0.002;
 const int kFastSimBatchRuns = 10;
 
+/// Deterministic fixed-timestep mode (debug mode only).
+/// When enabled, [CustomGame.update] replaces real wall-clock `dt` during
+/// gameplay with the exact same seeded `1/60s ± kFastSimDtJitterSec` sequence
+/// (and re-seeded global [random]) used by `test/solver/live_game_test.dart`,
+/// so runs in the main Chrome window match headless Chrome runs identically.
+const bool kDeterministicTimestepEnabled = kDebugMode && true;
+
+/// Optional seed override for [kDeterministicTimestepEnabled]. When `null`,
+/// defaults to `1000 + level.number * 100` (e.g. `1600` for Level 6), matching
+/// the first seed in `live_game_test.dart` and `full_levels_test.dart`.
+const int? kDeterministicSeedOverride = null;
+
 class CustomGame extends Forge2DGame<CustomWorld>
     with
         HasCollisionDetection<Broadphase<ShapeHitbox>>,
@@ -146,6 +158,33 @@ class CustomGame extends Forge2DGame<CustomWorld>
   bool _fastSimHandledEnd = false;
   bool _fastSimResetting = false;
 
+  // --- Deterministic timestep state ---
+  Random? _deterministicDtRng;
+  int? _pendingDeterministicSeed;
+
+  /// Arms the global [random] and per-frame `dt` jitter RNGs with [seed]
+  /// (defaults to `kDeterministicSeedOverride ?? 1000 + level.number * 100`).
+  int armDeterministicRun({int? seed}) {
+    final int resolved =
+        seed ??
+        _pendingDeterministicSeed ??
+        kDeterministicSeedOverride ??
+        (1000 + level.number * 100);
+    reseedRandom(resolved);
+    _deterministicDtRng = Random(resolved ^ 0x5A5A5A5A);
+    debugPrint('[DETERMINISTIC L${level.number}] armed seed=$resolved');
+    return resolved;
+  }
+
+  /// Returns the next seeded timestep (`1/60s ± kFastSimDtJitterSec`).
+  double nextDeterministicDt() {
+    const double baseDt = 1.0 / 60.0;
+    final Random rng = _deterministicDtRng ??= Random(
+      (kDeterministicSeedOverride ?? (1000 + level.number * 100)) ^ 0x5A5A5A5A,
+    );
+    return baseDt + (rng.nextDouble() * 2.0 - 1.0) * kFastSimDtJitterSec;
+  }
+
   @override
   void update(double dt) {
     final bool fastSteppable =
@@ -155,7 +194,18 @@ class CustomGame extends Forge2DGame<CustomWorld>
         !fastSteppable ||
         !isLive ||
         session.isWonOrLost) {
-      super.update(dt);
+      final double effectiveDt =
+          (kDeterministicTimestepEnabled &&
+              playState == PlayState.levelChooseScreen)
+          ? 0.0
+          : (kDeterministicTimestepEnabled &&
+                dt > 0 &&
+                fastSteppable &&
+                isLive &&
+                !session.isWonOrLost)
+          ? nextDeterministicDt()
+          : dt;
+      super.update(effectiveDt);
       _checkFastSimRunEnd();
       return;
     }
@@ -265,7 +315,12 @@ class CustomGame extends Forge2DGame<CustomWorld>
   Future<void> reset({
     bool firstRun = false,
     bool showStartDialog = false,
+    int? deterministicSeed,
   }) async {
+    _pendingDeterministicSeed = deterministicSeed;
+    if (kDeterministicTimestepEnabled || deterministicSeed != null) {
+      armDeterministicRun(seed: deterministicSeed);
+    }
     if (!firstRun) {
       await world.loaded;
       await world.reset();
@@ -285,6 +340,9 @@ class CustomGame extends Forge2DGame<CustomWorld>
 
   /// Begins primary gameplay activities, including audio and world updates.
   void _startGame() {
+    if (kDeterministicTimestepEnabled || _pendingDeterministicSeed != null) {
+      armDeterministicRun(seed: _pendingDeterministicSeed);
+    }
     audioController.play(SfxType.startMusic);
     world.start();
   }

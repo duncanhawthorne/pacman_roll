@@ -129,6 +129,19 @@ extension _MazeSolverPathing on MazeSolver {
         if (ghostDist[ni][nj] <= minSafeGhostDist) continue;
 
         double stepCost = 1.0;
+        final int gd = ghostDist[ni][nj];
+        if (gd <= 4) {
+          // Softly route around ghost-congested corridors (especially during
+          // fallback BFS when `minSafeGhostDist < 0`) instead of diving into
+          // a traffic jam and yo-yoing.
+          stepCost += switch (gd) {
+            0 => 25.0,
+            1 => 12.0,
+            2 => 6.0,
+            3 => 2.5,
+            _ => 1.0,
+          };
+        }
         if (p != null && (di != inDr || dj != inDc)) {
           // 90-degree turn: check if there is a solid wall directly ahead in
           // the incoming direction (wall-stop corner vs mid-corridor gap).
@@ -136,7 +149,7 @@ extension _MazeSolverPathing on MazeSolver {
           final int beyondC = (cj + inDc + _cols) % _cols;
           final bool isWallStop =
               beyondR < 0 || beyondR >= _rows || !_passable[beyondR][beyondC];
-          stepCost = isWallStop ? 1.15 : 4.0;
+          stepCost += isWallStop ? 0.15 : 3.0;
         }
 
         final double nextCost = curCost + stepCost;

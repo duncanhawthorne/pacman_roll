@@ -8,11 +8,19 @@ These tests run the real `MazeSolverCore`, `MazeLayout`, `Levels`, and `flame_fo
 # Mini-maze regression suite (8 scenarios x 10 seeded runs, 9/10 gate):
 flutter test --no-pub -r expanded test/solver/mini_mazes_test.dart
 
-# Full L1-L10 regression suite:
-flutter test --no-pub -r expanded --tags full-levels test/solver/full_levels_test.dart
+# Full L1-L10 regression suite (HeadlessWorld):
+flutter test --no-pub -r expanded --dart-define=SOLVER_LEVEL=6 test/solver/full_levels_test.dart
+
+# Live CustomGame in headless Chrome (100% production CustomGame + CustomWorld + Box2D WASM):
+flutter test --no-pub --platform chrome -r expanded --dart-define=SOLVER_LEVEL=6 test/solver/live_game_test.dart
+# Optional: --dart-define=SOLVER_RUNS=3 to change number of runs (default: 10)
+
+# The HeadlessWorld suites also run in headless Chrome via `--platform chrome`:
+flutter test --no-pub --platform chrome -r expanded test/solver/mini_mazes_test.dart
+flutter test --no-pub --platform chrome -r expanded --dart-define=SOLVER_LEVEL=6 test/solver/full_levels_test.dart
 ```
 
-Pass `--no-pub` on repeated runs to avoid triggering `pub get` and native hook re-evaluation.
+Pass `--no-pub` on repeated runs to avoid triggering `pub get` and native hook re-evaluation. Running with `--platform chrome` uses Forge2D's WebAssembly build directly in headless Chrome and does not require a Windows C++ compiler.
 
 ## Speeding Up Windows Runs (Skipping Native C++ Recompilation)
 
