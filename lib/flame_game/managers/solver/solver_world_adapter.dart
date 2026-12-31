@@ -23,8 +23,7 @@ typedef SolverGhost = ({
 /// Lightweight pure-Dart view of a Pellet for [MazeSolverCore].
 typedef SolverPellet = ({Vector2 position, bool isSuper});
 
-/// Thin adapter decoupling [MazeSolverCore] from Flame/Flutter so the exact
-/// same solver code runs in both the live game and headless tests.
+/// Thin adapter decoupling [MazeSolver] from Flame/Flutter internals.
 abstract interface class SolverWorldAdapter {
   int get mazeId;
   int get layoutRows;

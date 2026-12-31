@@ -171,16 +171,12 @@ class Pacman extends GameCharacter with CollisionCallbacks {
         game.playState = PlayState.flourish;
         game.lifecycle.stopRegularItems();
       }
-      if (kFastSimEnabled) {
-        _dieFromGhostActionAfterDeathAnimation();
-      } else {
-        add(
-          NullEffect(
-            _kPacmanDeadResetTimeMillis,
-            onComplete: _dieFromGhostActionAfterDeathAnimation,
-          ),
-        );
-      }
+      add(
+        NullEffect(
+          _kPacmanDeadResetTimeMillis,
+          onComplete: _dieFromGhostActionAfterDeathAnimation,
+        ),
+      );
     }
   }
 

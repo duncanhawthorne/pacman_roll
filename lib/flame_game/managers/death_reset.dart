@@ -27,7 +27,7 @@ class DeathReset extends BaseComponent
     //reset ghost scared status. Shouldn't be relevant as just died
     game.audioController.stopSound(SfxType.ghostsScared);
     if (!game.session.isWonOrLost) {
-      if (_slideCharactersAfterPacmanDeath && !kFastSimEnabled) {
+      if (_slideCharactersAfterPacmanDeath) {
         world.dragRotate.resetSlide(_resetInstantAfterPacmanDeath);
         dyingPacman.resetSlideAfterDeath();
         world.ghosts.resetSlideAfterPacmanDeath();

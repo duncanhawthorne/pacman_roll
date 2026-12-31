@@ -114,16 +114,11 @@ class _MicroCtx {
 /// - `maze_solver_debug.dart`: On-board visual debug overlays.
 class MazeSolver extends BaseComponent
     with HasWorldRef<CustomWorld>, HasGameRef<CustomGame> {
-  MazeSolver() : _adapterOverride = null;
+  MazeSolver();
 
-  /// Creates a headless [MazeSolver] driven directly by [adapter] (for tests).
-  MazeSolver.headless(SolverWorldAdapter adapter) : _adapterOverride = adapter;
-
-  final SolverWorldAdapter? _adapterOverride;
   FlameSolverAdapter? _flameAdapter;
   SolverWorldAdapter get _adapter =>
-      _adapterOverride ??
-      (_flameAdapter ??= FlameSolverAdapter(game: game, world: world));
+      _flameAdapter ??= FlameSolverAdapter(game: game, world: world);
 
   late final CustomGame game = gameRef;
   late final CustomWorld world = worldRef;
@@ -134,9 +129,6 @@ class MazeSolver extends BaseComponent
   /// Temporary profiling mode: records microsecond breakdowns across solver
   /// phases and suppresses normal autosolver telemetry output.
   static const bool profilingEnabled = false;
-
-  /// Number of ticks where column-funnel steering was active (for tests).
-  int funnelTriggers = 0;
 
   @override
   final int priority = 10;
@@ -685,10 +677,8 @@ class MazeSolver extends BaseComponent
 
   @override
   void update(double dt) {
-    if (_adapterOverride == null) {
-      super.update(dt);
-      if (!enabled) return;
-    }
+    super.update(dt);
+    if (!enabled) return;
 
     // Capture collision-frame death analysis even when playState transitions
     // to PlayState.flourish on the death tick (before deathReset moves Pacman
@@ -1177,9 +1167,6 @@ class MazeSolver extends BaseComponent
     }
 
     final int tPost = profilingEnabled ? _profSw.elapsedMicroseconds : 0;
-    if (_lastSeekReason.startsWith('funnel')) {
-      funnelTriggers++;
-    }
 
     // Smoothly rotate toward desired angle along the chosen arc direction.
     final bool fastTurn =

@@ -110,8 +110,7 @@ class MazePhysicsFactory {
   }
 
   /// Returns the exact Box2D [ShapeSpec] list for all static maze walls
-  /// (merged horizontal/vertical bars and rounded corner circles), shared by
-  /// both the live Flame world and headless physics tests.
+  /// (merged horizontal/vertical bars and rounded corner circles).
   List<ShapeSpec> wallShapeSpecs() {
     final List<ShapeSpec> shapeSpecs = <ShapeSpec>[];
     final double scale = _dimensions.blockWidth;
