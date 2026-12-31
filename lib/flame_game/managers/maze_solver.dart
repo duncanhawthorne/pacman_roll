@@ -133,7 +133,7 @@ class MazeSolver extends BaseComponent
 
   /// Temporary profiling mode: records microsecond breakdowns across solver
   /// phases and suppresses normal autosolver telemetry output.
-  static const bool profilingEnabled = true;
+  static const bool profilingEnabled = false;
 
   /// Number of ticks where column-funnel steering was active (for tests).
   int funnelTriggers = 0;
