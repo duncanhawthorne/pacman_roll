@@ -2,18 +2,19 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
-import '../../level_selection/levels.dart';
 import '../../style/dialog.dart';
 import '../../style/palette.dart';
 import '../custom_game.dart';
-import '../managers/solver/flame_solver_adapter.dart';
+import '../game_screen.dart';
+import '../managers/solver_fast_runner.dart';
 
-/// Debug-only in-browser fast batch runner for [MazeSolver].
+/// Debug-only in-browser fast batch runner dialog for [MazeSolver].
 ///
-/// Drives the live visible [CustomGame] via `fastRunnerActive` +
-/// `fastRunnerStep(dt)` so Flame's `rAF` loop keeps rendering the game live on
-/// screen while ignoring `rAF` physics updates — keeping physics 100% in sync
-/// with `test/solver/live_game_test.dart` at fast-forward speed.
+/// Shown as a Flame overlay ([GameScreen.fastRunnerDialogKey]) backed by
+/// [CustomGame.fastRunner]. Clicking **Run Fast** dismisses this dialog so the
+/// live fast-forwarded game is unobstructed; the dialog automatically pops back
+/// up with results when the run completes (or is stopped from the hamburger
+/// menu).
 class SolverFastRunnerDialog extends StatefulWidget {
   const SolverFastRunnerDialog({super.key, required this.game});
 
@@ -28,331 +29,212 @@ class _SolverFastRunnerDialogState extends State<SolverFastRunnerDialog> {
   late final TextEditingController _seedCtrl;
   late final TextEditingController _runsCtrl;
 
-  bool _running = false;
-  bool _cancelRequested = false;
-  String _status = 'Ready. Leave Seed blank to run 10 seeded runs.';
-  final List<String> _results = <String>[];
+  String? _validationError;
+
+  SolverFastRunner get _runner => widget.game.fastRunner;
 
   @override
   void initState() {
     super.initState();
-    final int curLevel = widget.game.level.number.clamp(1, 10);
-    _levelCtrl = TextEditingController(text: '$curLevel');
-    _seedCtrl = TextEditingController();
-    _runsCtrl = TextEditingController(text: '10');
+    final String initialLevel =
+        _runner.levelText ?? '${widget.game.level.number.clamp(1, 10)}';
+    final bool hasSeed = _runner.seedText.trim().isNotEmpty;
+    _levelCtrl = TextEditingController(text: initialLevel);
+    _seedCtrl = TextEditingController(text: _runner.seedText);
+    _runsCtrl = TextEditingController(text: hasSeed ? '1' : _runner.runsText);
+
+    _levelCtrl.addListener(_onLevelChanged);
+    _seedCtrl.addListener(_onSeedChanged);
+    _runsCtrl.addListener(_onRunsChanged);
   }
 
   @override
   void dispose() {
-    _cancelRequested = true;
-    _levelCtrl.dispose();
-    _seedCtrl.dispose();
-    _runsCtrl.dispose();
+    _levelCtrl
+      ..removeListener(_onLevelChanged)
+      ..dispose();
+    _seedCtrl
+      ..removeListener(_onSeedChanged)
+      ..dispose();
+    _runsCtrl
+      ..removeListener(_onRunsChanged)
+      ..dispose();
     super.dispose();
   }
 
-  Future<void> _pumpLifecycle(CustomGame game, {int steps = 10}) async {
-    for (int i = 0; i < steps; i++) {
-      game.fastRunnerStep(0);
-      await Future<void>.delayed(Duration.zero);
-    }
+  void _onLevelChanged() {
+    _runner.levelText = _levelCtrl.text;
   }
 
-  Future<void> _startRun() async {
-    if (_running) return;
+  void _onSeedChanged() {
+    final bool hasSeed = _seedCtrl.text.trim().isNotEmpty;
+    _runner.seedText = _seedCtrl.text;
+    if (hasSeed) {
+      if (_runsCtrl.text != '1') {
+        _runsCtrl.text = '1';
+      }
+    } else {
+      final String restored = _runner.savedBatchRunsText;
+      if (_runsCtrl.text != restored) {
+        _runsCtrl.text = restored;
+      }
+    }
+    setState(() => _validationError = null);
+  }
+
+  void _onRunsChanged() {
+    if (_seedCtrl.text.trim().isEmpty) {
+      _runner.savedBatchRunsText = _runsCtrl.text;
+    }
+    _runner.runsText = _runsCtrl.text;
+  }
+
+  void _startRun() {
+    if (_runner.isRunning) return;
     final int? levelNum = int.tryParse(_levelCtrl.text.trim());
     if (levelNum == null || levelNum < 1 || levelNum > 10) {
-      setState(() => _status = 'Enter a valid level (1-10).');
+      setState(() => _validationError = 'Enter a valid level (1-10).');
       return;
     }
     final String seedRaw = _seedCtrl.text.trim();
     final int? forcedSeed = seedRaw.isEmpty ? null : int.tryParse(seedRaw);
     if (seedRaw.isNotEmpty && forcedSeed == null) {
-      setState(() => _status = 'Enter a valid integer seed or leave blank.');
+      setState(
+        () => _validationError = 'Enter a valid integer seed or leave blank.',
+      );
       return;
     }
-    final int runs = (int.tryParse(_runsCtrl.text.trim()) ?? 10).clamp(1, 50);
-    final List<int> seeds = forcedSeed != null
-        ? <int>[forcedSeed]
-        : List<int>.generate(runs, (int i) => 1000 + levelNum * 100 + i);
+    final int runs = forcedSeed != null
+        ? 1
+        : (int.tryParse(_runsCtrl.text.trim()) ?? 10).clamp(1, 50);
 
-    final CustomGame game = widget.game;
-    setState(() {
-      _running = true;
-      _cancelRequested = false;
-      _results.clear();
-      _status = 'Starting L$levelNum (${seeds.length} run(s))...';
-    });
+    _validationError = null;
+    unawaited(
+      _runner.start(levelNum: levelNum, forcedSeed: forcedSeed, runs: runs),
+    );
+  }
 
-    const double maxSimSeconds = 180.0;
-    const double maxWallSeconds = 120.0;
-    const double baseDt = 1.0 / 60.0;
-
-    // Keep Flame's engine running (isLive == true, live canvas renders!) while
-    // blocking rAF from calling `update(dt)` so only `fastRunnerStep` advances
-    // physics.
-    game.lifecycle.resumeGame();
-    game.fastRunnerActive = true;
-    int wins = 0;
-    int completed = 0;
-    int totalDeaths = 0;
-    int totalRem = 0;
-    double totalSimSec = 0;
-    final List<int> failedSeeds = <int>[];
-    final List<({String header, List<String> logs})> detailedFailures =
-        <({String header, List<String> logs})>[];
-
-    try {
-      for (int idx = 0; idx < seeds.length; idx++) {
-        if (_cancelRequested) break;
-        final int seed = seeds[idx];
-        if (mounted) {
-          setState(
-            () => _status =
-                'Running L$levelNum ${idx + 1}/${seeds.length} seed=$seed...',
-          );
-        }
-        await _pumpLifecycle(game, steps: 10);
-
-        final List<String> logs = <String>[];
-        FlameSolverAdapter.logCaptureBuffer = forcedSeed != null ? null : logs;
-
-        bool won = false;
-        bool wallTimedOut = false;
-        int rem = 0;
-        int deaths = 0;
-        double simSec = 0;
-        double wallSec = 0;
-
-        Future<void> doReset() async {
-          final Future<void> resetFuture = game.reset(deterministicSeed: seed);
-          bool resetDone = false;
-          unawaited(resetFuture.whenComplete(() => resetDone = true));
-          while (!resetDone) {
-            game.fastRunnerStep(0);
-            await Future<void>.delayed(Duration.zero);
-          }
-          await resetFuture;
-          await _pumpLifecycle(game, steps: 10);
-        }
-
-        try {
-          game.dialogs.clean();
-          // Both regular live Chrome (Play button after startup) and
-          // live_game_test.dart (seed 0) start on an odd worldResetCount so
-          // Box2D v3's LIFO body-slot allocator assigns the exact same slot
-          // order to the starting characters. Skip the redundant reset when
-          // already freshly reset on the target level, and align parity on
-          // idx == 0 when switching levels or re-running.
-          final bool alreadyCleanOnTargetLevel =
-              idx == 0 &&
-              game.level.number == levelNum &&
-              !game.lifecycle.stopwatchStarted &&
-              !game.session.isWonOrLost &&
-              game.worldResetCount.isOdd;
-          if (alreadyCleanOnTargetLevel) {
-            game.armDeterministicRun(seed: seed);
-          } else {
-            game.level = levels.getLevel(levelNum);
-            await doReset();
-            if (idx == 0 && game.worldResetCount.isEven) {
-              await doReset();
-            }
-          }
-
-          game
-            ..playState = PlayState.levelChooseScreen
-            ..playState = PlayState.gaming;
-
-          final Stopwatch wallClock = Stopwatch()..start();
-          double elapsedSim = 0;
-          int step = 0;
-          int prevGhostChildren = game.world.ghosts.children.length;
-          while (!_cancelRequested &&
-              !game.session.isWonOrLost &&
-              elapsedSim < maxSimSeconds &&
-              wallClock.elapsedMilliseconds < maxWallSeconds * 1000) {
-            final double stepDt = kDeterministicTimestepEnabled
-                ? baseDt
-                : game.nextDeterministicDt();
-            game.fastRunnerStep(stepDt);
-            elapsedSim += baseDt;
-            step++;
-            for (int m = 0; m < 8; m++) {
-              await Future<void>.value();
-            }
-            final int ghostChildren = game.world.ghosts.children.length;
-            if (ghostChildren != prevGhostChildren || step % 60 == 0) {
-              prevGhostChildren = ghostChildren;
-              await Future<void>.delayed(Duration.zero);
-            }
-          }
-          wallClock.stop();
-          wallSec = wallClock.elapsedMilliseconds / 1000.0;
-          wallTimedOut =
-              !game.session.isWonOrLost &&
-              wallClock.elapsedMilliseconds >= maxWallSeconds * 1000;
-          won = game.world.pellets.winState;
-          rem = game.world.pellets.pelletsRemainingNotifier.value;
-          deaths = game.session.numberOfDeathsNotifier.value;
-          simSec = game.session.stopwatchMilliSeconds / 1000.0;
-        } finally {
-          FlameSolverAdapter.logCaptureBuffer = null;
-        }
-
-        if (_cancelRequested) break;
-        completed++;
-        if (won) {
-          wins++;
-        } else {
-          failedSeeds.add(seed);
-          detailedFailures.add((
-            header:
-                '--- [FAST L$levelNum FAILED seed=$seed rem=$rem d=$deaths '
-                't=${simSec.toStringAsFixed(1)}s wall=${wallSec.toStringAsFixed(1)}s'
-                '${wallTimedOut ? ' WALL_TIMEOUT' : ''}] ---',
-            logs: logs,
-          ));
-        }
-        totalDeaths += deaths;
-        totalRem += rem;
-        totalSimSec += simSec;
-
-        final String line =
-            '[FAST L$levelNum $completed/${seeds.length} seed=$seed] '
-            '${won ? 'WIN' : (wallTimedOut ? 'WALL_TIMEOUT' : 'FAIL')} '
-            'wall=${wallSec.toStringAsFixed(1)}s sim=${simSec.toStringAsFixed(1)}s '
-            'rem=$rem d=$deaths';
-        // ignore: avoid_print
-        print(line);
-        if (mounted) {
-          setState(() => _results.add(line));
-        }
-      }
-
-      if (completed > 0) {
-        final String summary =
-            '[FAST L$levelNum] wins=$wins/$completed '
-            'avgDeaths=${(totalDeaths / completed).toStringAsFixed(2)} '
-            'avgRem=${(totalRem / completed).toStringAsFixed(1)} '
-            'avgTime=${(totalSimSec / completed).toStringAsFixed(1)}s'
-            '${failedSeeds.isNotEmpty ? ' failedSeeds=$failedSeeds' : ''}';
-        // ignore: avoid_print
-        print(summary);
-        for (final ({String header, List<String> logs}) f in detailedFailures) {
-          // ignore: avoid_print
-          print(f.header);
-          for (final String l in f.logs) {
-            // ignore: avoid_print
-            print(l);
-          }
-        }
-        if (mounted) {
-          setState(() {
-            _status = _cancelRequested ? 'Stopped. $summary' : 'Done. $summary';
-          });
-        }
-      } else if (mounted) {
-        setState(() => _status = 'Stopped.');
-      }
-    } finally {
-      FlameSolverAdapter.logCaptureBuffer = null;
-      game.fastRunnerActive = false;
-      if (mounted) {
-        setState(() => _running = false);
-      }
+  void _closeDialog() {
+    if (widget.game.playState == PlayState.levelChooseScreen) {
+      widget.game.dialogs.switchTo(GameScreen.startDialogKey);
+    } else {
+      widget.game.overlays.remove(GameScreen.fastRunnerDialogKey);
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    return Dialog(
-      backgroundColor: Palette.background.color,
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 420),
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            spacing: 10,
-            children: <Widget>[
-              const Text('Solver Fast Runner (Chrome)', style: textStyleBody),
-              Row(
-                spacing: 8,
-                children: <Widget>[
-                  Expanded(
-                    child: TextField(
-                      controller: _levelCtrl,
-                      enabled: !_running,
-                      decoration: const InputDecoration(
-                        labelText: 'Level (1-10)',
-                        isDense: true,
+    return ListenableBuilder(
+      listenable: _runner,
+      builder: (BuildContext context, _) {
+        final bool running = _runner.isRunning;
+        final bool hasSeed = _seedCtrl.text.trim().isNotEmpty;
+        final String statusText = _validationError ?? _runner.status;
+        final List<String> results = _runner.results;
+
+        return ColoredBox(
+          color: const Color(0x88000000),
+          child: Dialog(
+            backgroundColor: Palette.background.color,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 420),
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  spacing: 10,
+                  children: <Widget>[
+                    const Text(
+                      'Solver Fast Runner (Chrome)',
+                      style: textStyleBody,
+                    ),
+                    Row(
+                      spacing: 8,
+                      children: <Widget>[
+                        Expanded(
+                          child: TextField(
+                            controller: _levelCtrl,
+                            enabled: !running,
+                            decoration: const InputDecoration(
+                              labelText: 'Level (1-10)',
+                              isDense: true,
+                            ),
+                          ),
+                        ),
+                        Expanded(
+                          child: TextField(
+                            controller: _seedCtrl,
+                            enabled: !running,
+                            decoration: const InputDecoration(
+                              labelText: 'Seed (blank=batch)',
+                              isDense: true,
+                            ),
+                          ),
+                        ),
+                        SizedBox(
+                          width: 72,
+                          child: TextField(
+                            controller: _runsCtrl,
+                            enabled: !running && !hasSeed,
+                            decoration: const InputDecoration(
+                              labelText: 'Runs',
+                              isDense: true,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    Text(
+                      statusText,
+                      style: textStyleBody.copyWith(fontSize: 12),
+                    ),
+                    if (results.isNotEmpty)
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(maxHeight: 160),
+                        child: SingleChildScrollView(
+                          child: Text(
+                            results.join('\n'),
+                            style: textStyleBody.copyWith(fontSize: 11),
+                          ),
+                        ),
                       ),
-                    ),
-                  ),
-                  Expanded(
-                    child: TextField(
-                      controller: _seedCtrl,
-                      enabled: !_running,
-                      decoration: const InputDecoration(
-                        labelText: 'Seed (blank=batch)',
-                        isDense: true,
-                      ),
-                    ),
-                  ),
-                  SizedBox(
-                    width: 72,
-                    child: TextField(
-                      controller: _runsCtrl,
-                      enabled: !_running,
-                      decoration: const InputDecoration(
-                        labelText: 'Runs',
-                        isDense: true,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              Text(_status, style: textStyleBody.copyWith(fontSize: 12)),
-              if (_results.isNotEmpty)
-                ConstrainedBox(
-                  constraints: const BoxConstraints(maxHeight: 160),
-                  child: SingleChildScrollView(
-                    child: Text(
-                      _results.join('\n'),
-                      style: textStyleBody.copyWith(fontSize: 11),
-                    ),
-                  ),
-                ),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.end,
-                spacing: 8,
-                children: <Widget>[
-                  if (_running)
-                    TextButton(
-                      style: buttonStyle(borderColor: Palette.warning.color),
-                      onPressed: () => _cancelRequested = true,
-                      child: const Text('Stop', style: textStyleBody),
-                    )
-                  else ...<Widget>[
-                    TextButton(
-                      style: buttonStyle(),
-                      onPressed: _startRun,
-                      child: const Text('Run Fast', style: textStyleBody),
-                    ),
-                    TextButton(
-                      style: buttonStyle(borderColor: Palette.transp.color),
-                      onPressed: () => Navigator.of(context).pop(),
-                      child: const Text('Close', style: textStyleBody),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.end,
+                      spacing: 8,
+                      children: <Widget>[
+                        if (running)
+                          TextButton(
+                            style: buttonStyle(
+                              borderColor: Palette.warning.color,
+                            ),
+                            onPressed: () =>
+                                _runner.stop(showResultsDialog: true),
+                            child: const Text('Stop', style: textStyleBody),
+                          )
+                        else ...<Widget>[
+                          TextButton(
+                            style: buttonStyle(),
+                            onPressed: _startRun,
+                            child: const Text('Run Fast', style: textStyleBody),
+                          ),
+                          TextButton(
+                            style: buttonStyle(
+                              borderColor: Palette.transp.color,
+                            ),
+                            onPressed: _closeDialog,
+                            child: const Text('Close', style: textStyleBody),
+                          ),
+                        ],
+                      ],
                     ),
                   ],
-                ],
+                ),
               ),
-            ],
+            ),
           ),
-        ),
-      ),
+        );
+      },
     );
   }
 }

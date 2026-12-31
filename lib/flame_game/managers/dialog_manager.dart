@@ -21,7 +21,8 @@ class DialogManager extends BaseComponent with HasWorldRef<CustomWorld> {
       ..remove(GameScreen.wonDialogKey)
       ..remove(GameScreen.tutorialDialogKey)
       ..remove(GameScreen.resetDialogKey)
-      ..remove(GameScreen.debugDialogKey);
+      ..remove(GameScreen.debugDialogKey)
+      ..remove(GameScreen.fastRunnerDialogKey);
   }
 
   bool anyDialogShowing() {
@@ -32,6 +33,7 @@ class DialogManager extends BaseComponent with HasWorldRef<CustomWorld> {
       GameScreen.tutorialDialogKey,
       GameScreen.resetDialogKey,
       GameScreen.debugDialogKey,
+      GameScreen.fastRunnerDialogKey,
     ];
     return dialogKeys.any(game.overlays.isActive);
   }

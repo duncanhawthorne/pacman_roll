@@ -16,6 +16,7 @@ import 'dialogs/game_won_dialog.dart';
 import 'dialogs/level_choose.dart';
 import 'dialogs/playback_dialog.dart';
 import 'dialogs/reset_dialog.dart';
+import 'dialogs/solver_fast_runner_dialog.dart';
 import 'dialogs/tutorial_dialog.dart';
 
 /// This widget defines the properties of the game screen.
@@ -41,6 +42,7 @@ class GameScreen extends StatelessWidget {
   static const String beginDialogKey = 'begin_dialog';
   static const String topOverlayKey = 'top_overlay';
   static const String debugDialogKey = 'debug_dialog';
+  static const String fastRunnerDialogKey = 'fast_runner_dialog';
 
   @override
   Widget build(BuildContext context) {
@@ -92,6 +94,9 @@ class GameScreen extends StatelessWidget {
                   },
                   debugDialogKey: (BuildContext context, CustomGame game) {
                     return DebugDialog(game: game);
+                  },
+                  fastRunnerDialogKey: (BuildContext context, CustomGame game) {
+                    return SolverFastRunnerDialog(game: game);
                   },
                 },
                 initialActiveOverlays: const <String>[topOverlayKey],

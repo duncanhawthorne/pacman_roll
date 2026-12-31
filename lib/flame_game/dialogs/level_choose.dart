@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math';
 
 import 'package:go_router/go_router.dart';
@@ -13,7 +14,6 @@ import '../game_screen.dart';
 import '../managers/maze_solver.dart';
 import '../maze/maze.dart';
 import '../maze/mini_test_mazes.dart';
-import 'solver_fast_runner_dialog.dart';
 
 /// This dialog is shown before starting the game.
 
@@ -29,54 +29,89 @@ class LevelChooseDialog extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     assert(!(game.playState == PlayState.playbackMode));
-    return popupDialog(
-      children: <Widget>[
-        rotatedTitle(),
-        ...<Widget>[levelSelector(context, game), mazeSelector(context, game)],
-        bottomRowWidget(
+    return ListenableBuilder(
+      listenable: game.fastRunner,
+      builder: (BuildContext context, _) {
+        final bool fastRunning = game.fastRunner.isRunning;
+        return popupDialog(
           children: <Widget>[
-            if (MazeSolver.enabled)
-              TextButton(
-                style: buttonStyle(borderColor: Palette.warning.color),
-                onPressed: () {
-                  showDialog<void>(
-                    context: context,
-                    barrierDismissible: false,
-                    builder: (_) => SolverFastRunnerDialog(game: game),
-                  );
-                },
-                child: const Text('Fast Test', style: textStyleBody),
+            rotatedTitle(),
+            ...<Widget>[
+              levelSelector(context, game),
+              mazeSelector(context, game),
+            ],
+            if (fastRunning)
+              Text(
+                'Fast run paused: ${game.fastRunner.status}',
+                style: textStyleBody.copyWith(fontSize: 12),
+                textAlign: TextAlign.center,
               ),
-            if (game.lifecycle.stopwatchStarted) ...<Widget>[
-              TextButton(
-                style: buttonStyle(borderColor: Palette.warning.color),
-                onPressed: () {
-                  game.overlays.remove(GameScreen.startDialogKey);
-                  game
-                    ..resetAndStart()
-                    ..playState = PlayState.gaming;
-                },
-                child: const Text('Reset', style: textStyleBody),
-              ),
-              TextButton(
-                style: buttonStyle(),
-                onPressed: () {
-                  game.overlays.remove(GameScreen.startDialogKey);
-                },
-                child: const Text('Resume', style: textStyleBody),
-              ),
-            ] else
-              TextButton(
-                style: buttonStyle(),
-                onPressed: () {
-                  game.overlays.remove(GameScreen.startDialogKey);
-                  game.playState = PlayState.gaming;
-                },
-                child: const Text('Play', style: textStyleBody),
-              ),
+            bottomRowWidget(
+              children: <Widget>[
+                if (fastRunning) ...<Widget>[
+                  TextButton(
+                    style: buttonStyle(borderColor: Palette.warning.color),
+                    onPressed: () {
+                      game.fastRunner.stop(showResultsDialog: true);
+                    },
+                    child: const Text('Stop Run', style: textStyleBody),
+                  ),
+                  TextButton(
+                    style: buttonStyle(borderColor: Palette.warning.color),
+                    onPressed: () {
+                      unawaited(game.fastRunner.stopAndReset());
+                    },
+                    child: const Text('Reset', style: textStyleBody),
+                  ),
+                  TextButton(
+                    style: buttonStyle(),
+                    onPressed: () {
+                      game.overlays.remove(GameScreen.startDialogKey);
+                    },
+                    child: const Text('Resume', style: textStyleBody),
+                  ),
+                ] else ...<Widget>[
+                  if (MazeSolver.enabled)
+                    TextButton(
+                      style: buttonStyle(borderColor: Palette.warning.color),
+                      onPressed: () {
+                        game.dialogs.switchTo(GameScreen.fastRunnerDialogKey);
+                      },
+                      child: const Text('Fast Test', style: textStyleBody),
+                    ),
+                  if (game.lifecycle.stopwatchStarted) ...<Widget>[
+                    TextButton(
+                      style: buttonStyle(borderColor: Palette.warning.color),
+                      onPressed: () {
+                        game.overlays.remove(GameScreen.startDialogKey);
+                        game
+                          ..resetAndStart()
+                          ..playState = PlayState.gaming;
+                      },
+                      child: const Text('Reset', style: textStyleBody),
+                    ),
+                    TextButton(
+                      style: buttonStyle(),
+                      onPressed: () {
+                        game.overlays.remove(GameScreen.startDialogKey);
+                      },
+                      child: const Text('Resume', style: textStyleBody),
+                    ),
+                  ] else
+                    TextButton(
+                      style: buttonStyle(),
+                      onPressed: () {
+                        game.overlays.remove(GameScreen.startDialogKey);
+                        game.playState = PlayState.gaming;
+                      },
+                      child: const Text('Play', style: textStyleBody),
+                    ),
+                ],
+              ],
+            ),
           ],
-        ),
-      ],
+        );
+      },
     );
   }
 }
@@ -129,6 +164,9 @@ List<Widget> _miniTestMazeRows(BuildContext context, CustomGame game) {
                         borderColor: Palette.transp.color,
                       ),
                 onPressed: () {
+                  if (game.fastRunner.isRunning) {
+                    game.fastRunner.stop(showResultsDialog: false);
+                  }
                   context.go(
                     '/?$levelUrlKey=${m.id}&$mazeUrlKey=${m.shortLabel}',
                   );
@@ -190,6 +228,9 @@ Widget levelButtonSingle(BuildContext context, CustomGame game, int levelNum) {
         ? buttonStyle(small: true)
         : buttonStyle(small: true, borderColor: Palette.transp.color),
     onPressed: () {
+      if (game.fastRunner.isRunning) {
+        game.fastRunner.stop(showResultsDialog: false);
+      }
       context.go(
         '/?$levelUrlKey=$levelNum&$mazeUrlKey=${mazeNames[fixedMazeId]}',
       );
@@ -242,6 +283,9 @@ Widget mazeButtonSingle(BuildContext context, CustomGame game, int mazeId) {
         : buttonStyle(small: true, borderColor: Palette.transp.color),
     onPressed: () {
       if (mazeId != maze.mazeId) {
+        if (game.fastRunner.isRunning) {
+          game.fastRunner.stop(showResultsDialog: false);
+        }
         context.go(
           '/?$levelUrlKey=${game.level.number}&$mazeUrlKey=${mazeNames[mazeId]}',
         );
@@ -280,7 +324,12 @@ Widget rotatedTitle() {
 
 Widget resetWidget(BuildContext context, CustomGame game) {
   return IconButton(
-    onPressed: () => game.dialogs.toggle(GameScreen.resetDialogKey),
+    onPressed: () {
+      if (game.fastRunner.isRunning) {
+        game.fastRunner.stop(showResultsDialog: false);
+      }
+      game.dialogs.toggle(GameScreen.resetDialogKey);
+    },
     icon: const Icon(Icons.refresh, color: Palette.textColor),
   );
 }

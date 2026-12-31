@@ -22,6 +22,7 @@ import 'managers/dialog_manager.dart';
 import 'managers/game_lifecycle.dart';
 import 'managers/game_session.dart';
 import 'managers/playback.dart';
+import 'managers/solver_fast_runner.dart';
 import 'maze/maze.dart';
 
 /// The core physics-driven game loop class that mounts inside the [GameWidget].
@@ -147,6 +148,9 @@ class CustomGame extends Forge2DGame<CustomWorld>
   /// Manages game overlays and dialog visibility.
   late final DialogManager dialogs = DialogManager()..game = this;
 
+  /// Controller for the debug-only in-browser fast batch runner.
+  late final SolverFastRunner fastRunner = SolverFastRunner(this);
+
   /// Evaluates whether the simulation frame is ready, running, and active inside the widget tree.
   bool get isLive => !isPaused && isLoaded && isMounted && timeScale != 0;
 
@@ -215,7 +219,9 @@ class CustomGame extends Forge2DGame<CustomWorld>
 
   @override
   void update(double dt) {
-    if (fastRunnerActive && !_fastRunnerStepping) {
+    if ((fastRunnerActive ||
+            overlays.isActive(GameScreen.fastRunnerDialogKey)) &&
+        !_fastRunnerStepping) {
       return;
     }
     final bool fastSteppable =
