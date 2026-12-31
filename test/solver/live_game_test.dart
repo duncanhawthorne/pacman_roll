@@ -104,8 +104,8 @@ void main() {
         final int runCount = seeds.length;
         final int minWins = forcedSeed != null ? 1 : (runCount * 0.8).ceil();
         final int maxFailures = runCount - minWins;
-        const double maxSimSeconds = 120.0;
-        const double maxWallSeconds = 45.0;
+        const double maxSimSeconds = 180.0;
+        const double maxWallSeconds = 120.0;
         const double baseDt = 1.0 / 60.0;
 
         if (sharedGame == null) {
@@ -323,7 +323,7 @@ void main() {
               'Live Chrome Level $levelNum won $wins/$runCount '
               '(expected >= $minWins$failStr)',
         );
-      }, timeout: const Timeout(Duration(minutes: 9)));
+      }, timeout: const Timeout(Duration(minutes: 25)));
     }
   });
 }

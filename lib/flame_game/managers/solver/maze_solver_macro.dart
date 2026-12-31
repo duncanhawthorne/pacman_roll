@@ -156,12 +156,20 @@ extension _MazeSolverMacro on MazeSolver {
         if (_homingActiveHalf != 'bot') {
           _homingActiveHalf = 'bot';
           _homingHalfSwitchSec = _elapsedSec;
+          _homingReachedActiveHalf = pacCell.$1 >= midR + 2;
+          if (_homingReachedActiveHalf) {
+            _homingHalfArrivedSec = _elapsedSec;
+          }
           switchReason = 'topClean';
         }
       } else if (botRem == 0 && topRem > 0) {
         if (_homingActiveHalf != 'top') {
           _homingActiveHalf = 'top';
           _homingHalfSwitchSec = _elapsedSec;
+          _homingReachedActiveHalf = pacCell.$1 <= topHalfMaxRow + 2;
+          if (_homingReachedActiveHalf) {
+            _homingHalfArrivedSec = _elapsedSec;
+          }
           switchReason = 'botClean';
         }
       } else if (!inOpening && topRem > 0 && botRem > 0) {
@@ -174,21 +182,24 @@ extension _MazeSolverMacro on MazeSolver {
         final bool inTargetHalfNow = activeIsTop
             ? pacCell.$1 <= topHalfMaxRow + 2
             : pacCell.$1 >= midR + 2;
-        if (inTargetHalfNow) {
+        if (inTargetHalfNow && !_homingReachedActiveHalf) {
           _homingReachedActiveHalf = true;
+          _homingHalfArrivedSec = _elapsedSec;
         }
+        final double sinceArrived = _elapsedSec - _homingHalfArrivedSec;
+        final bool settledInHalf = inTargetHalfNow && sinceArrived >= 4.0;
         final bool congestedSwitch =
             sinceSwitch >= 6.0 &&
-            ((inTargetHalfNow &&
+            ((settledInHalf &&
                     activeRem > 6 &&
                     activeG >= 7 &&
                     activeG >= otherG + 3) ||
-                (inTargetHalfNow &&
+                (settledInHalf &&
                     activeRem > 6 &&
                     hungerSec >= 1.5 &&
                     activeG >= 5 &&
                     activeG >= otherG + 2) ||
-                (inTargetHalfNow &&
+                (settledInHalf &&
                     hungerSec >= 3.0 &&
                     activeG >= 4 &&
                     activeG >= otherG + 2) ||
@@ -206,6 +217,9 @@ extension _MazeSolverMacro on MazeSolver {
           _homingActiveHalf = activeIsTop ? 'bot' : 'top';
           _homingHalfSwitchSec = _elapsedSec;
           _homingReachedActiveHalf = pushedIntoOtherHalf;
+          if (pushedIntoOtherHalf) {
+            _homingHalfArrivedSec = _elapsedSec;
+          }
           switchReason = congestedSwitch ? 'congested' : 'pushed';
         }
       }

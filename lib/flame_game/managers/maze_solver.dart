@@ -205,6 +205,7 @@ class MazeSolver extends BaseComponent
   // --- Homing multi-pass, airlock & spawn-clock tracking ---
   String _homingActiveHalf = 'top';
   double _homingHalfSwitchSec = 0.0;
+  double _homingHalfArrivedSec = 0.0;
   bool _homingReachedActiveHalf = true;
   bool _homingAirlockActive = false;
   int _homingSameHalfGhosts = 0;
@@ -328,6 +329,7 @@ class MazeSolver extends BaseComponent
     _lastFunnelPos.setZero();
     _homingActiveHalf = 'top';
     _homingHalfSwitchSec = 0.0;
+    _homingHalfArrivedSec = 0.0;
     _homingReachedActiveHalf = true;
     _homingAirlockActive = false;
     _homingSameHalfGhosts = 0;
@@ -609,6 +611,7 @@ class MazeSolver extends BaseComponent
       _lastFunnelPos.setZero();
       _homingActiveHalf = 'bot';
       _homingHalfSwitchSec = _elapsedSec;
+      _homingHalfArrivedSec = _elapsedSec;
       _homingReachedActiveHalf = true;
       _homingAirlockActive = false;
       _seenSpawningGhostIds.clear();

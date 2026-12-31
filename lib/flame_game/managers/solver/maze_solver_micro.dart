@@ -1442,13 +1442,14 @@ extension _MazeSolverMicro on MazeSolver {
         }
       }
       // Initial-corridor fast-approach guard on homing levels (precomputed
-      // once per tick above): penalize stage-1 gravity accelerating further
-      // toward an open-corridor ghost ahead.
+      // once per tick above): penalize stage-1 gravity that fails to brake
+      // (neutral or accelerating) when flying fast toward an open-corridor
+      // ghost ahead.
       if (initAheadThreat > 0.0) {
         final double gravAlong =
             (-sin(firstAngle)) * initVux0 + cos(firstAngle) * initVuy0;
-        if (gravAlong > 0.15) {
-          score -= initAheadThreat * gravAlong;
+        if (gravAlong > -0.25) {
+          score -= initAheadThreat * (gravAlong + 0.25);
         }
       }
       final double blkScore = blkScorePart1 + (score - beforeSpdBrakeScore);

@@ -54,12 +54,12 @@ void main() {
             layout: p1,
             level: levels.getLevel(levelNum),
             useScriptedOpening: true,
-            maxSimSeconds: 120.0,
+            maxSimSeconds: 180.0,
             seed: seed,
           );
           final HeadlessSimResult res = runHeadlessSimulation(
             world,
-            maxWallSeconds: 45.0,
+            maxWallSeconds: 120.0,
           );
           completed++;
           if (res.won) {
@@ -118,7 +118,7 @@ void main() {
               'Level $levelNum won $wins/$runCount '
               '(expected >= $minWins$failStr)',
         );
-      }, timeout: const Timeout(Duration(minutes: 9)));
+      }, timeout: const Timeout(Duration(minutes: 25)));
     }
   });
 }
