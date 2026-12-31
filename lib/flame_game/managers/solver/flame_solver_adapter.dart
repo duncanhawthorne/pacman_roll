@@ -68,6 +68,9 @@ class FlameSolverAdapter implements SolverWorldAdapter {
   bool get multipleSpawningGhosts => game.level.multipleSpawningGhosts;
 
   @override
+  int get ghostSpawnTimerLength => game.level.ghostSpawnTimerLength;
+
+  @override
   bool get useScriptedOpening => !isMiniTestMazeId(maze.mazeId);
 
   @override

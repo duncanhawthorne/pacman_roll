@@ -45,6 +45,7 @@ abstract interface class SolverWorldAdapter {
   double get levelSpeed;
   bool get homingGhosts;
   bool get multipleSpawningGhosts;
+  int get ghostSpawnTimerLength;
   bool get useScriptedOpening;
 
   bool get isLive;

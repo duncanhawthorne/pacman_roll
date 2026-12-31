@@ -218,9 +218,11 @@ extension _MazeSolverBlocks on MazeSolver {
         final double fux = fdx / fLen;
         final double fuy = fdy / fLen;
         if (speed > 1.5) {
-          flowBonus +=
-              (fux * vxNorm + fuy * vyNorm) *
-              (_adapter.homingGhosts ? 9.0 : 6.0);
+          final double align = fux * vxNorm + fuy * vyNorm;
+          flowBonus += align * (_adapter.homingGhosts ? 12.0 : 6.0);
+          if (_adapter.homingGhosts && align < -0.35) {
+            flowBonus += align * 10.0;
+          }
         }
         flowBonus += (fux * curGx + fuy * curGy) * 4.5;
       }
@@ -264,18 +266,26 @@ extension _MazeSolverBlocks on MazeSolver {
           seed.$2 <= 5 ||
           seed.$2 >= _cols - 6;
       final double cornerFirstBonus = (earlyGame && isOuterCorner) ? 6.0 : 0.0;
-      // Homing-ghost trail-heat penalty: strongly discourage doubling back
-      // into our recent 0.5s breadcrumb wake where homing ghosts spawn.
+      // Homing-ghost trail-heat & spawn-clock pocket penalty: strongly
+      // discourage doubling back into our recent breadcrumb wake or diving
+      // into a tight pocket right before a homing spawn tick.
       double trailHeatPenalty = 0.0;
       if (trailSet.isNotEmpty) {
         if (trailSet.contains(seed)) {
-          trailHeatPenalty += 16.0;
+          trailHeatPenalty += 20.0;
         }
         int trailHits = 0;
         for (final (int, int) rc in routePellets) {
           if (trailSet.contains(rc)) trailHits++;
         }
-        trailHeatPenalty += trailHits * 3.0;
+        trailHeatPenalty += trailHits * 4.0;
+      }
+      if (_adapter.homingGhosts &&
+          _adapter.ghostSpawnTimerLength >= 2 &&
+          _timeToNextHomingSpawnSec <= 0.85 &&
+          seedDist >= 2 &&
+          (_cellDegree[seed.$1][seed.$2] <= 2 || isNearCage(seed))) {
+        trailHeatPenalty += 18.0;
       }
       // Corridor ghost-train congestion penalty: penalize sweeping into a
       // corridor packed with multiple ghosts rolling along or near the block.

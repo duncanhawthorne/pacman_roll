@@ -39,33 +39,26 @@ extension _MazeSolverOpening on MazeSolver {
     (9, 19), // 61: sweep back right out of right cage pocket
   ];
 
-  /// Zero-backtrack opening route for homing-ghost levels (L7-L10): identical
-  /// top-half sweep up to `(6, 10)`, then drops one-way through the open
-  /// row-11 cage bridge `(8, 10)->(8, 13)->(11, 13)->(11, 16)->(8, 16)->(8, 19)
-  /// ->(5, 19)` so both cage pockets are cleared in a single forward loop
-  /// without ever reversing into a trailing homing ghost.
+  /// True zero-backtrack opening route for homing-ghost levels (L7-L10):
+  /// sweeps up the right highway -> outer right alcove -> far-right edge ->
+  /// full top-right bar -> inner-right shaft -> center row 5 -> inner-left
+  /// shaft -> full top-left bar -> far-left edge -> outer left alcove ->
+  /// left highway -> one-way cage-bridge U -> row 5 right. Never revisits a
+  /// corridor or doubles back over a freshly spawned homing ghost wake.
   static const List<(int, int)> _homingOpeningRoute = <(int, int)>[
     (23, 22),
-    (1, 22),
+    (9, 22),
+    (9, 27),
+    (1, 27),
     (1, 16),
     (5, 16),
-    (6, 27),
-    (9, 27),
-    (9, 23),
-    (1, 23),
-    (1, 27),
-    (5, 27),
-    (5, 2),
+    (5, 13),
+    (1, 13),
+    (1, 2),
     (9, 2),
     (9, 7),
-    (1, 7),
-    (1, 13),
-    (6, 13),
-    (5, 2),
-    (1, 2),
-    (1, 13),
-    (6, 13),
-    (6, 10),
+    (5, 7),
+    (5, 10),
     (8, 10),
     (8, 13),
     (11, 13),
@@ -73,6 +66,7 @@ extension _MazeSolverOpening on MazeSolver {
     (8, 16),
     (8, 19),
     (5, 19),
+    (5, 25),
   ];
 
   List<(int, int)> get _activeOpeningRoute =>

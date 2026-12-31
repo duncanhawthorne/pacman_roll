@@ -155,8 +155,9 @@ void main() {
         int totalRem = 0;
         double totalSimSec = 0;
         final List<int> failedSeeds = <int>[];
-        List<String>? firstFailureLogs;
-        String? firstFailureHeader;
+        final List<({String header, List<String> logs})> detailedFailures =
+            <({String header, List<String> logs})>[];
+        final List<String> allFailureSummaries = <String>[];
 
         for (final int seed in seeds) {
           // Drain any leftover lifecycle events from the previous run before
@@ -244,12 +245,24 @@ void main() {
             wins++;
           } else {
             failedSeeds.add(seed);
-            if (firstFailureLogs == null) {
-              firstFailureLogs = logs;
-              firstFailureHeader =
-                  'LIVE L$levelNum FAILED seed=$seed rem=$rem d=$deaths '
-                  't=${simSec.toStringAsFixed(1)}s '
-                  'wall=${wallSec.toStringAsFixed(1)}s';
+            final String header =
+                'LIVE L$levelNum FAILED seed=$seed rem=$rem d=$deaths '
+                't=${simSec.toStringAsFixed(1)}s '
+                'wall=${wallSec.toStringAsFixed(1)}s';
+            // Collect compact death + summary lines for EVERY failed seed.
+            final List<String> keyLines = logs
+                .where(
+                  (String l) =>
+                      l.contains('EVT=DEATH') ||
+                      l.contains('EVT=LOSE') ||
+                      l.contains('SLV SUMMARY'),
+                )
+                .toList();
+            allFailureSummaries.add(
+              '  [$header]\n${keyLines.map((String l) => '    $l').join('\n')}',
+            );
+            if (detailedFailures.length < 2) {
+              detailedFailures.add((header: header, logs: logs));
             }
           }
           totalDeaths += deaths;
@@ -285,13 +298,22 @@ void main() {
           'avgTime=${(totalSimSec / completed).toStringAsFixed(1)}s$failStr',
         );
 
-        if (wins < minWins && firstFailureLogs != null) {
+        if (wins < minWins && allFailureSummaries.isNotEmpty) {
           // ignore: avoid_print
           print(
-            '--- [$firstFailureHeader] ---\n'
-            '${firstFailureLogs.join('\n')}\n'
-            '--- [END $firstFailureHeader] ---',
+            '=== [ALL FAILED SEEDS OVERVIEW L$levelNum] ===\n'
+            '${allFailureSummaries.join('\n')}\n'
+            '=== [END OVERVIEW] ===',
           );
+          for (final ({String header, List<String> logs}) f
+              in detailedFailures) {
+            // ignore: avoid_print
+            print(
+              '--- [${f.header}] ---\n'
+              '${f.logs.join('\n')}\n'
+              '--- [END ${f.header}] ---',
+            );
+          }
         }
 
         expect(

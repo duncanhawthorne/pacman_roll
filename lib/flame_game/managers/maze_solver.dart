@@ -99,7 +99,9 @@ class MazeSolver extends BaseComponent
   static const double _stuckDistanceBlocks = 0.35;
   static const double _stuckTimeSec = 1.4;
   static const double _stuckRecoverySec = 0.35;
-  static const double _logIntervalSec = 0.5;
+  static const double _logIntervalSec = 2.0;
+  static const double _flightRecorderIntervalSec = 0.10;
+  static const int _flightRecorderMaxFrames = 25;
 
   // --- Grid cache ---
   int _cachedMazeId = -999;
@@ -142,13 +144,11 @@ class MazeSolver extends BaseComponent
   String _lastMicroReason = 'clear';
   bool _lastEmergencyEvade = false;
   int _lastEscapeExits = 2;
-  int _lastStage1Blocked = 0;
   double _evadeCommitRemaining = 0;
   double _evadeCommitAngle = 0;
   double _lastPelletEatSec = 0;
   int _lastPelletCountForHunger = -1;
   double? _lastMpcStage2Angle;
-  double _lastGhostSpread = 0;
   String _lastSeekReason = 'direct';
   double _lastCruiseLimit = 9.0;
   double _lastGhostAhead = 99.0;
@@ -178,6 +178,57 @@ class MazeSolver extends BaseComponent
   double _funnelPauseSec = 0;
   double _funnelCooldownSec = 0;
   final Vector2 _lastFunnelPos = Vector2.zero();
+
+  // --- Homing multi-pass, airlock & spawn-clock tracking ---
+  String _homingActiveHalf = 'top';
+  double _homingHalfSwitchSec = 0.0;
+  bool _homingAirlockActive = false;
+  int _homingSameHalfGhosts = 0;
+  int _homingOtherHalfGhosts = 0;
+  int _lastTopGhosts = 0;
+  int _lastBotGhosts = 0;
+  int _lastTopRem = 0;
+  int _lastBotRem = 0;
+  int _homingHalfSwitchCount = 0;
+  final Set<Object> _seenSpawningGhostIds = <Object>{};
+  final Map<Object, double> _ghostLandTimeSec = <Object, double>{};
+  double _lastHomingSpawnSec = 0;
+  double _timeToNextHomingSpawnSec = 99.0;
+
+  // --- Diagnostic brain-state, flight recorder & prediction error ---
+  double _lastCrossAhead = 99.0;
+  bool _lastSpawnCleared = false;
+  String _lastMpcDebug = '';
+  double _lowSpeedSec = 0;
+  double _totalEvadeSec = 0;
+  double _totalStallSec = 0;
+  double _flightRecorderTimer = 0;
+  final Queue<String> _flightRecorder = Queue<String>();
+  List<String> _pendingDeathBlackBox = <String>[];
+  final List<String> _deathCauses = <String>[];
+  final Queue<
+    ({
+      double targetT,
+      double predPacR,
+      double predPacC,
+      Object? ghostId,
+      double predGhostR,
+      double predGhostC,
+    })
+  >
+  _predHistory =
+      Queue<
+        ({
+          double targetT,
+          double predPacR,
+          double predPacC,
+          Object? ghostId,
+          double predGhostR,
+          double predGhostC,
+        })
+      >();
+  double _lastPredPacErr = 0;
+  double _lastPredGhostErr = 0;
 
   // --- Locked safe pellet blocks (primary + secondary non-overlapping routes) ---
   final List<(int, int)> _lockedBlockCells = <(int, int)>[];
@@ -228,7 +279,6 @@ class MazeSolver extends BaseComponent
     _lastPelletEatSec = 0;
     _lastPelletCountForHunger = -1;
     _lastMpcStage2Angle = null;
-    _lastGhostSpread = 0;
     _lastSeekReason = 'direct';
     _lastCruiseLimit = 9.0;
     _lastGhostAhead = 99.0;
@@ -252,6 +302,33 @@ class MazeSolver extends BaseComponent
     _funnelPauseSec = 0;
     _funnelCooldownSec = 0;
     _lastFunnelPos.setZero();
+    _homingActiveHalf = 'top';
+    _homingHalfSwitchSec = 0.0;
+    _homingAirlockActive = false;
+    _homingSameHalfGhosts = 0;
+    _homingOtherHalfGhosts = 0;
+    _lastTopGhosts = 0;
+    _lastBotGhosts = 0;
+    _lastTopRem = 0;
+    _lastBotRem = 0;
+    _homingHalfSwitchCount = 0;
+    _seenSpawningGhostIds.clear();
+    _ghostLandTimeSec.clear();
+    _lastHomingSpawnSec = 0;
+    _timeToNextHomingSpawnSec = 99.0;
+    _lastCrossAhead = 99.0;
+    _lastSpawnCleared = false;
+    _lastMpcDebug = '';
+    _lowSpeedSec = 0;
+    _totalEvadeSec = 0;
+    _totalStallSec = 0;
+    _flightRecorderTimer = 0;
+    _flightRecorder.clear();
+    _pendingDeathBlackBox = <String>[];
+    _deathCauses.clear();
+    _predHistory.clear();
+    _lastPredPacErr = 0;
+    _lastPredGhostErr = 0;
     _logTimer = 0;
     _initialPellets = 0;
     _lastDeaths = 0;
@@ -280,10 +357,16 @@ class MazeSolver extends BaseComponent
       if (pacCheck.isDead && !_capturedDeathSnapshot) {
         _capturedDeathSnapshot = true;
         _ensureGridCache();
-        _pendingDeathAnalysis = _buildDeathAnalysis(
-          pacCheck.position,
-          _dangerousGhosts(),
-        );
+        final List<SolverGhost> dGhosts = _dangerousGhosts();
+        _pendingDeathAnalysis = _buildDeathAnalysis(pacCheck.position, dGhosts);
+        _pendingDeathBlackBox = <String>[
+          ..._flightRecorder,
+          _formatBlackBoxLine(
+            pacPos: pacCheck.position,
+            dangerGhosts: dGhosts,
+            tag: 'IMPACT',
+          ),
+        ];
       } else if (!pacCheck.isDead) {
         _capturedDeathSnapshot = false;
       }
@@ -297,13 +380,23 @@ class MazeSolver extends BaseComponent
       _initialPellets = _adapter.pelletsRemaining;
     }
 
-    // Report win/loss once.
+    // Report win/loss once (dumping the final death black-box replay on LOSE).
     if (_adapter.isWonOrLost) {
       if (!_reportedEnd) {
         _reportedEnd = true;
         final String evt = _adapter.winState ? 'WIN' : 'LOSE';
         final Vector2 pos = _adapter.pacman?.position ?? Vector2.zero();
-        _log('EVT=$evt', pacPos: pos, ghostCount: 0, ghostsStr: '-');
+        if (!_adapter.winState && _pendingDeathBlackBox.isNotEmpty) {
+          _dumpPendingBlackBox(deathNum: _adapter.deaths);
+        }
+        _log(
+          'EVT=$evt',
+          pacPos: pos,
+          ghostCount: 0,
+          ghostsStr: '-',
+          deathAnalysis: _adapter.winState ? '' : _pendingDeathAnalysis,
+        );
+        _logRunSummary(won: _adapter.winState);
       }
       return;
     }
@@ -330,10 +423,10 @@ class MazeSolver extends BaseComponent
     }
     _lastPelletCountForHunger = curRemPellets;
 
-    // Record recent trail (0.5s on homing levels L7-L10 so immediate
-    // backtracking is penalized while allowing crossing earlier paths once
-    // clear of any flying-ghost landing target; 3.0s otherwise).
-    final double trailWindowSec = _adapter.homingGhosts ? 0.5 : 3.0;
+    // Record recent trail (1.2s on homing levels L7-L10 matching the 1.0s
+    // homing ghost flight time + safety margin so Pacman never reverses back
+    // into a cell where a ghost is flying or just landed; 3.0s otherwise).
+    final double trailWindowSec = _adapter.homingGhosts ? 1.2 : 3.0;
     if (_recentTrail.isEmpty || _recentTrail.last.$1 != pacCell) {
       _recentTrail.addLast((pacCell, _elapsedSec));
     }
@@ -342,8 +435,59 @@ class MazeSolver extends BaseComponent
       _recentTrail.removeFirst();
     }
 
+    // Track ghost landing times (for SELF_SPAWN death classification) and
+    // homing spawn rhythm (period = 5s/3s/2s/1s on L7-L10).
+    final Set<Object> curSpawningIds = <Object>{};
+    for (final SolverGhost g in _adapter.ghosts) {
+      if (g.isSpawning) {
+        curSpawningIds.add(g.id);
+        if (_seenSpawningGhostIds.add(g.id)) {
+          _lastHomingSpawnSec = _elapsedSec;
+        }
+      } else if (g.isDangerous && _seenSpawningGhostIds.contains(g.id)) {
+        _ghostLandTimeSec[g.id] = _elapsedSec;
+      }
+    }
+    _seenSpawningGhostIds.retainAll(curSpawningIds);
+    if (_adapter.homingGhosts &&
+        _adapter.multipleSpawningGhosts &&
+        _adapter.ghostSpawnTimerLength > 0) {
+      final double period = _adapter.ghostSpawnTimerLength.toDouble();
+      final double sinceLast = max(0.0, _elapsedSec - _lastHomingSpawnSec);
+      final double remInCycle = period - (sinceLast % period);
+      _timeToNextHomingSpawnSec = remInCycle >= period - 1e-4
+          ? period
+          : remInCycle;
+    } else {
+      _timeToNextHomingSpawnSec = 99.0;
+    }
+
     final List<SolverGhost> dangerGhosts = _dangerousGhosts();
     _updateGhostVelocities(dangerGhosts, dt);
+    _ghostLandTimeSec.removeWhere(
+      (Object id, _) => !dangerGhosts.any((SolverGhost g) => g.id == id),
+    );
+    _updatePredictionError(pac.position, dangerGhosts);
+    if (_adapter.homingGhosts) {
+      final int splitRow = _rows ~/ 2;
+      final bool pacInTop = pacCell.$1 < splitRow;
+      int sameHalf = 0;
+      int otherHalf = 0;
+      for (final SolverGhost g in dangerGhosts) {
+        final int gr = _worldToCell(g.position).$1;
+        final bool gInTop = gr < splitRow;
+        if (gInTop == pacInTop) {
+          sameHalf++;
+        } else {
+          otherHalf++;
+        }
+      }
+      _homingSameHalfGhosts = sameHalf;
+      _homingOtherHalfGhosts = otherHalf;
+    } else {
+      _homingSameHalfGhosts = dangerGhosts.length;
+      _homingOtherHalfGhosts = 0;
+    }
     _lastBelowPct = _computeBelowPct(pac.position, dangerGhosts, _currentAngle);
 
     final List<List<int>> ghostDist = _computeGhostDistGrid(
@@ -366,6 +510,7 @@ class MazeSolver extends BaseComponent
     final int deaths = _adapter.deaths;
     if (deaths > _lastDeaths) {
       _lastDeaths = deaths;
+      _dumpPendingBlackBox(deathNum: deaths);
       _log(
         'EVT=DEATH',
         pacPos: pac.position,
@@ -374,6 +519,9 @@ class MazeSolver extends BaseComponent
         deathAnalysis: _pendingDeathAnalysis,
       );
       _pendingDeathAnalysis = '';
+      _flightRecorder.clear();
+      _predHistory.clear();
+      _lowSpeedSec = 0;
       _currentAngle = 0;
       _desiredAngle = 0;
       _preferredRotDir = 0;
@@ -386,6 +534,15 @@ class MazeSolver extends BaseComponent
       _funnelPauseSec = 0;
       _funnelCooldownSec = 0;
       _lastFunnelPos.setZero();
+      _homingActiveHalf = 'top';
+      _homingHalfSwitchSec = _elapsedSec;
+      _homingAirlockActive = false;
+      _seenSpawningGhostIds.clear();
+      _ghostLandTimeSec.clear();
+      _lastHomingSpawnSec = _elapsedSec;
+      _timeToNextHomingSpawnSec = _adapter.ghostSpawnTimerLength > 0
+          ? _adapter.ghostSpawnTimerLength.toDouble()
+          : 99.0;
     }
 
     if (pac.isDead || pac.isSpawning) {
@@ -531,7 +688,30 @@ class MazeSolver extends BaseComponent
     _currentAngle = smallAngle(_currentAngle + step);
     _adapter.applyAngle(_currentAngle);
 
-    // Periodic compact telemetry.
+    // Efficiency & stall counters + 0.1s flight-recorder ring buffer.
+    if (_mode == _SolverMode.reposition) {
+      _totalEvadeSec += dt;
+    }
+    if (_lastSpeedBlocksPerSec < 2.0) {
+      _lowSpeedSec += dt;
+      if (_lastSpeedBlocksPerSec < 1.5) {
+        _totalStallSec += dt;
+      }
+    } else {
+      _lowSpeedSec = 0;
+    }
+    _flightRecorderTimer += dt;
+    if (_flightRecorderTimer >= _flightRecorderIntervalSec) {
+      _flightRecorderTimer = 0;
+      _flightRecorder.addLast(
+        _formatBlackBoxLine(pacPos: pac.position, dangerGhosts: dangerGhosts),
+      );
+      while (_flightRecorder.length > _flightRecorderMaxFrames) {
+        _flightRecorder.removeFirst();
+      }
+    }
+
+    // Sparse periodic cruise telemetry (every 2.0s; high-res replay dumps on death).
     _logTimer += dt;
     if (_logTimer >= _logIntervalSec) {
       _logTimer = 0;

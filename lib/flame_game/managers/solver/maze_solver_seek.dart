@@ -61,19 +61,48 @@ extension _MazeSolverSeek on MazeSolver {
     final double bw = _adapter.blockWidth;
     final double aheadRange = max(10.5, vDotU * 0.95 + 3.0).clamp(10.5, 18.0);
     double minGhostAhead = 99.0;
+    double minCrossAhead = 99.0;
+    double nearestDangerDist = 99.0;
+    final double curGx = -sin(_currentAngle);
+    final double curGy = cos(_currentAngle);
+    final double nxAxis = -uy;
+    final double nyAxis = ux;
     for (final SolverGhost g in _adapter.ghosts) {
       if (!g.isDangerous) {
         continue;
       }
       final double gdx = _wrappedDxBlocks(pacPos.x, g.position.x, bw);
       final double gdy = (g.position.y - pacPos.y) / bw;
+      final double dBlocks = sqrt(gdx * gdx + gdy * gdy);
+      if (dBlocks < nearestDangerDist) {
+        nearestDangerDist = dBlocks;
+      }
       final double along = gdx * ux + gdy * uy;
-      final double perp = (gdx * (-uy) + gdy * ux).abs();
+      final double perpSigned = gdx * nxAxis + gdy * nyAxis;
+      final double perp = perpSigned.abs();
       if (along > 0.5 &&
           along <= aheadRange &&
           perp <= 1.35 &&
           along < minGhostAhead) {
         minGhostAhead = along;
+      } else if (_adapter.homingGhosts &&
+          along > 1.0 &&
+          along <= 12.0 &&
+          perp > 1.35 &&
+          perp <= 4.8 &&
+          along < minCrossAhead) {
+        // Cross-traffic intersection lookahead: detect ghosts in a
+        // perpendicular shaft moving or being pulled by gravity into our
+        // corridor ahead so Pacman brakes before getting T-boned at high speed.
+        final double towardSign = -perpSigned.sign;
+        final Vector2? gv = _ghostVelBlocks[g.id];
+        final double perpVelToward =
+            ((gv?.x ?? 0.0) * nxAxis + (gv?.y ?? 0.0) * nyAxis) * towardSign;
+        final double gravToward =
+            (curGx * nxAxis + curGy * nyAxis) * towardSign;
+        if (perpVelToward > 0.5 || gravToward > 0.25) {
+          minCrossAhead = along;
+        }
       }
     }
     // Also brake for flying/spawning ghosts whose landing target is ahead in
@@ -83,8 +112,12 @@ extension _MazeSolverSeek on MazeSolver {
       if (spn.landInSec > 0.75) continue;
       final double gdx = _wrappedDxBlocks(pacPos.x, spn.pos.x, bw);
       final double gdy = (spn.pos.y - pacPos.y) / bw;
+      final double dBlocks = sqrt(gdx * gdx + gdy * gdy);
+      if (dBlocks < nearestDangerDist) {
+        nearestDangerDist = dBlocks;
+      }
       final double along = gdx * ux + gdy * uy;
-      final double perp = (gdx * (-uy) + gdy * ux).abs();
+      final double perp = (gdx * nxAxis + gdy * nyAxis).abs();
       if (along > 0.5 &&
           along <= aheadRange &&
           perp <= 1.35 &&
@@ -92,18 +125,38 @@ extension _MazeSolverSeek on MazeSolver {
         minGhostAhead = along;
       }
     }
+    // On homing levels, when running down a corridor with no ghosts in any
+    // danger zone, whizz straight without sideways herding tilt so Pacman
+    // never snags on side-corridor corners, while keeping cruise speed brisk
+    // yet controllable (~11-12.5 blocks/s so real velocity doesn't overshoot
+    // to 20+ blocks/s before braking).
+    final bool homingClearCorridor =
+        _adapter.homingGhosts &&
+        minGhostAhead >= aheadRange &&
+        minCrossAhead >= 12.0 &&
+        nearestDangerDist > 6.5;
     double cruiseLimit = _lastMacroPhase == 'end'
         ? 8.5
-        : (earlySprint ? 18.0 : (_adapter.homingGhosts ? 10.5 : 9.5));
+        : (earlySprint
+              ? (_adapter.homingGhosts ? 12.5 : 18.0)
+              : (_adapter.homingGhosts
+                    ? (homingClearCorridor ? 12.0 : 10.0)
+                    : 9.5));
     final int activeGhostCount = _dangerousGhosts().length;
     if (activeGhostCount >= 10) {
       final double crowdedStraight = _lastMacroPhase == 'open'
           ? 13.0
-          : (_adapter.homingGhosts ? 9.0 : 8.8);
+          : (_adapter.homingGhosts ? (homingClearCorridor ? 10.5 : 9.0) : 8.8);
       cruiseLimit = min(cruiseLimit, stepsToTurn <= 3 ? 6.5 : crowdedStraight);
     }
     if (nextLegAngle != null && !wallStopTurn && stepsToTurn <= 8) {
       cruiseLimit = min(cruiseLimit, (stepsToTurn * 1.15).clamp(4.0, 9.0));
+    }
+    if (minCrossAhead < 12.0) {
+      cruiseLimit = min(
+        cruiseLimit,
+        ((minCrossAhead - 1.0) * 0.75).clamp(4.5, 8.0),
+      );
     }
     if (minGhostAhead < aheadRange) {
       cruiseLimit = min(
@@ -113,6 +166,7 @@ extension _MazeSolverSeek on MazeSolver {
     }
     _lastCruiseLimit = cruiseLimit;
     _lastGhostAhead = minGhostAhead;
+    _lastCrossAhead = minCrossAhead;
     String seekReason = 'direct';
 
     // Helper: brake along `-u` while only leaning sideways into a solid wall
@@ -171,19 +225,32 @@ extension _MazeSolverSeek on MazeSolver {
       final double leadDist = vDotU > 0
           ? vDotU * 0.45 + (vDotU * vDotU) / 22.0
           : 0.0;
-      final double turnSpeedThresh = stepsToTurn <= 1
-          ? 1.2
-          : (stepsToTurn == 2 ? 2.2 : (earlySprint ? 2.8 : 2.5));
+      // On homing levels never counter-thrust backwards when already rolling
+      // slowly (< 2.8 blocks/s), which pins Pacman against the floor wall 1
+      // cell before a gap until a homing ghost spawns on top of it.
+      final double turnSpeedThresh = _adapter.homingGhosts
+          ? (stepsToTurn <= 1 ? 2.8 : (stepsToTurn == 2 ? 3.5 : 4.0))
+          : (stepsToTurn <= 1
+                ? 1.2
+                : (stepsToTurn == 2 ? 2.2 : (earlySprint ? 2.8 : 2.5)));
       final bool approachTurn =
           nextLegAngle != null &&
           ((vDotU > turnSpeedThresh &&
                   stepsToTurn <= max(4.5, leadDist + 2.0)) ||
-              (doubleTurnAhead && vDotU > 2.5 && stepsToTurn <= 5));
+              (doubleTurnAhead &&
+                  vDotU > (_adapter.homingGhosts ? 3.2 : 2.5) &&
+                  stepsToTurn <= 5));
       if (approachTurn) {
         final double nlx = -sin(nextLegAngle);
         final double nly = cos(nextLegAngle);
-        final double speedThresh = doubleTurnAhead ? 2.5 : turnSpeedThresh;
-        final double counter = ((vDotU - speedThresh) * 0.35).clamp(0.0, 1.4);
+        final double speedThresh = doubleTurnAhead
+            ? (_adapter.homingGhosts ? 3.2 : 2.5)
+            : turnSpeedThresh;
+        final double maxCounter = _adapter.homingGhosts ? 1.0 : 1.4;
+        final double counter = ((vDotU - speedThresh) * 0.35).clamp(
+          0.0,
+          maxCounter,
+        );
         steerX = nlx - ux * counter;
         steerY = nly - uy * counter;
         seekReason = 'approachTurn';
@@ -213,10 +280,34 @@ extension _MazeSolverSeek on MazeSolver {
       }
     }
 
-    // Homing-ghost column-funneling (Level 7-10): keep Pacman moving along a
-    // continuous arc, while using wall-backed corridors and brief corner/wall
-    // pauses (<= 0.40s) to nudge nearby same-half ghosts onto the left/right
-    // vertical drain highways (col 7 / col 22) and drop them away from Pacman.
+    // Helper: returns true only when a solid wall extends continuously along
+    // the specified side offset `(sideDr, sideDc)` for the next 3 cells along
+    // Pacman's travel axis so sideways tilt never snags on side-corridor corners.
+    bool solidWallSideAhead(int pr, int pc, int sideDr, int sideDc) {
+      final int uR = uy.round();
+      final int uC = ux.round();
+      for (int s = 0; s <= 2; s++) {
+        final int r = pr + uR * s + sideDr;
+        final int c = (pc + uC * s + sideDc + _cols) % _cols;
+        if (r >= 0 && r < _rows && _passable[r][c]) {
+          return false;
+        }
+      }
+      return true;
+    }
+
+    // Homing-ghost Airlock Highway Crossing & zero-snag funneling (Level 7-10):
+    // 1) When crossing halves along a vertical highway (`col 7` or `col 22`)
+    //    beside a smooth continuous inner wall, apply an inward airlock tilt
+    //    that rockets Pacman straight up/down while sweeping horizontal ghosts
+    //    in the destination half away from the highway.
+    // 2) When running down a clear corridor (`homingClearCorridor`), skip ALL
+    //    sideways herding/funnel tilt so Pacman whizzes straight at full speed
+    //    without clipping side-corridor corners.
+    // 3) Only funnel when a same-half ghost is actually nearby AND a solid
+    //    wall runs 3 cells ahead on the tilt side; disable corner-pauses on
+    //    fast-spawn levels (`ghostSpawnTimerLength <= 3`) where pausing spawns
+    //    a homing ghost on Pacman's head.
     bool homingFunnelHandled = false;
     if (_adapter.homingGhosts) {
       _funnelCooldownSec = max(0.0, _funnelCooldownSec - dt);
@@ -226,9 +317,34 @@ extension _MazeSolverSeek on MazeSolver {
       }
 
       final (int pr, int pc) = _worldToCell(pacPos);
+      if (_homingAirlockActive &&
+          uy.abs() > 0.85 &&
+          stepsToTurn > 2 &&
+          minGhostAhead >= aheadRange) {
+        final int inwardDc = (pc >= 6 && pc <= 9)
+            ? 1
+            : ((pc >= _cols - 10 && pc <= _cols - 7) ? -1 : 0);
+        if (inwardDc != 0 && solidWallSideAhead(pr, pc, 0, inwardDc)) {
+          steerX = inwardDc * 0.36;
+          steerY = uy.sign * 0.93;
+          seekReason = 'airlock';
+          homingFunnelHandled = true;
+        }
+      }
+
+      if (!homingFunnelHandled && homingClearCorridor && stepsToTurn > 2) {
+        // Pure straight-corridor whizz: zero sideways tilt so Pacman never
+        // snags on perpendicular openings.
+        if (seekReason == 'direct') {
+          seekReason = 'whizz';
+        }
+        homingFunnelHandled = true;
+      }
+
+      final bool allowCornerPause = _adapter.ghostSpawnTimerLength > 3;
       final bool drainDown = _lastMacroPhase != 'bot' && pr <= 10;
       final bool drainUp = _lastMacroPhase == 'bot' && pr >= 18;
-      if (drainDown || drainUp) {
+      if (!homingFunnelHandled && (drainDown || drainUp)) {
         final List<SolverGhost> activeGhosts = _dangerousGhosts();
         int? bestFunnelDc;
         double bestFunnelMetric = double.infinity;
@@ -237,7 +353,7 @@ extension _MazeSolverSeek on MazeSolver {
           final bool sameHalf = drainDown ? gr <= 11 : gr >= 18;
           if (!sameHalf) continue;
           final double sep = _wrappedDistBlocks(pacPos, g.position, bw);
-          if (sep < 2.8 || sep > 14.0) continue;
+          if (sep < 2.8 || sep > 11.0) continue;
           final int gdc = _drainDcAt(gr, gc, down: drainDown);
           if (gdc.abs() > 5) continue;
           final double metric = sep + gdc.abs() * 1.4;
@@ -258,38 +374,32 @@ extension _MazeSolverSeek on MazeSolver {
         }
 
         final int awayDy = drainDown ? 1 : -1;
-        final int awayR = pr + awayDy;
-        final bool wallAway =
-            awayR < 0 || awayR >= _rows || !_passable[awayR][pc];
+        final bool wallAwaySmooth = solidWallSideAhead(pr, pc, awayDy, 0);
         final bool wallLeft = !_passable[pr][(pc - 1 + _cols) % _cols];
         final bool wallRight = !_passable[pr][(pc + 1) % _cols];
         final bool pacOnDrainCol = _drainDcAt(pr, pc, down: drainDown) == 0;
         bool usedCornerPause = false;
 
         if (!pacOnDrainCol &&
-            wallAway &&
+            wallAwaySmooth &&
             bestFunnelDc != null &&
             !spawnNearPac) {
           if (bestFunnelDc != 0) {
             final int nudgeDx = bestFunnelDc.sign;
             final bool wallInNudgeX = nudgeDx < 0 ? wallLeft : wallRight;
             if (ux.abs() > 0.7 && nudgeDx * ux > 0.3 && stepsToTurn > 2) {
-              // Free continuous funneling: Pacman is already rolling in the
-              // exact nudge direction against a floor/ceiling wall, so tilt
-              // firmly to slide the ghost onto the drain column and drop it.
-              steerX = nudgeDx * 0.80;
-              steerY = awayDy * 0.60;
+              // Gentle wall-backed funneling (3 cells solid ahead -> no snag).
+              steerX = nudgeDx * 0.92;
+              steerY = awayDy * 0.39;
               seekReason = 'funnelMove';
               homingFunnelHandled = true;
-            } else if (wallInNudgeX &&
+            } else if (allowCornerPause &&
+                wallInNudgeX &&
                 _funnelCooldownSec <= 0 &&
                 _funnelPauseSec < 0.40 &&
                 ((wallStopTurn && stepsToTurn <= 2) ||
                     _lastSpeedBlocksPerSec < 4.5 ||
                     _funnelPauseSec > 0)) {
-              // Brief corner-anchored nudge: walls block BOTH nudgeDx and
-              // awayDy so Pacman stays anchored while sliding the ghost onto
-              // the drain column mouth and tipping it away.
               usedCornerPause = true;
               _funnelPauseSec += dt;
               _lastFunnelPos.setFrom(pacPos);
@@ -302,15 +412,13 @@ extension _MazeSolverSeek on MazeSolver {
               homingFunnelHandled = true;
             }
           } else {
-            // Ghost is already on top of a vertical drain column in our half!
-            if ((wallLeft || wallRight) &&
+            if (allowCornerPause &&
+                (wallLeft || wallRight) &&
                 _funnelCooldownSec <= 0 &&
                 _funnelPauseSec < 0.40 &&
                 ((wallStopTurn && stepsToTurn <= 2) ||
                     _lastSpeedBlocksPerSec < 4.5 ||
                     _funnelPauseSec > 0)) {
-              // Brief corner-anchored drop: press gently into corner wall and
-              // pull straight away to flush the ghost down/up the chute.
               final double sideSign = wallRight ? 1.0 : -1.0;
               usedCornerPause = true;
               _funnelPauseSec += dt;
@@ -323,10 +431,8 @@ extension _MazeSolverSeek on MazeSolver {
               seekReason = 'funnelDrop';
               homingFunnelHandled = true;
             } else if (ux.abs() > 0.8 && stepsToTurn > 2) {
-              // Keep rolling along the horizontal corridor while pulling the
-              // column-aligned ghost rapidly down/up the drain highway.
-              steerX = ux * 0.74;
-              steerY = awayDy * 0.67;
+              steerX = ux * 0.92;
+              steerY = awayDy * 0.39;
               seekReason = 'funnelSweep';
               homingFunnelHandled = true;
             }
@@ -336,12 +442,9 @@ extension _MazeSolverSeek on MazeSolver {
             stepsToTurn > 2 &&
             bestFunnelDc != null &&
             bestFunnelDc != 0) {
-          // Riding a vertical leg beside a solid wall: press gently into that
-          // side wall to slide nearby ghosts horizontally onto a drain column.
           final int nudgeDx = bestFunnelDc.sign;
-          final bool wallInNudgeX = nudgeDx < 0 ? wallLeft : wallRight;
-          if (wallInNudgeX) {
-            steerX += nudgeDx * 0.48;
+          if (solidWallSideAhead(pr, pc, 0, nudgeDx)) {
+            steerX += nudgeDx * 0.36;
             seekReason = '$seekReason+vFunnel';
             homingFunnelHandled = true;
           }
@@ -374,9 +477,6 @@ extension _MazeSolverSeek on MazeSolver {
       final bool homingBotDrain =
           _adapter.homingGhosts && _lastMacroPhase == 'bot' && pacRowNow >= 10;
       if ((homingTopDrain || homingBotDrain) && ux.abs() > 0.8) {
-        // Half-aware drain tilt on homing levels, gated on Pacman actually
-        // being in that half so the opening dash along row 23 doesn't pull
-        // starting ghosts down across the col-22 highway.
         final double targetY = homingBotDrain ? -1.0 : 1.0;
         herdSign = (targetY * ny).sign;
       } else if (activeGhosts.isNotEmpty) {
@@ -411,18 +511,28 @@ extension _MazeSolverSeek on MazeSolver {
         final double herdX = nx * herdSign;
         final double herdY = ny * herdSign;
         final (int pr, int pc) = _worldToCell(pacPos);
-        final int wallR = pr + herdY.round();
-        final int wallC = (pc + herdX.round() + _cols) % _cols;
-        final bool supportedByWall =
-            wallR < 0 || wallR >= _rows || !_passable[wallR][wallC];
-        if (supportedByWall) {
-          steerX += herdX * 0.48;
-          steerY += herdY * 0.48;
-          seekReason = '$seekReason+herd';
-        } else if (vDotU >= 5.0) {
-          steerX += herdX * 0.38;
-          steerY += herdY * 0.38;
-          seekReason = '$seekReason+herd';
+        if (_adapter.homingGhosts) {
+          // On homing levels never tilt sideways across an open side-shaft;
+          // only gently lean into a wall that continues 3 cells ahead.
+          if (solidWallSideAhead(pr, pc, herdY.round(), herdX.round())) {
+            steerX += herdX * 0.32;
+            steerY += herdY * 0.32;
+            seekReason = '$seekReason+herd';
+          }
+        } else {
+          final int wallR = pr + herdY.round();
+          final int wallC = (pc + herdX.round() + _cols) % _cols;
+          final bool supportedByWall =
+              wallR < 0 || wallR >= _rows || !_passable[wallR][wallC];
+          if (supportedByWall) {
+            steerX += herdX * 0.48;
+            steerY += herdY * 0.48;
+            seekReason = '$seekReason+herd';
+          } else if (vDotU >= 5.0) {
+            steerX += herdX * 0.38;
+            steerY += herdY * 0.38;
+            seekReason = '$seekReason+herd';
+          }
         }
       }
     }

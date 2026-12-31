@@ -183,6 +183,8 @@ class HeadlessWorld implements SolverWorldAdapter {
   @override
   bool get multipleSpawningGhosts => level.multipleSpawningGhosts;
   @override
+  int get ghostSpawnTimerLength => level.ghostSpawnTimerLength;
+  @override
   bool get isLive => !isDone;
   @override
   bool get isWonOrLost => isWon || isLost;

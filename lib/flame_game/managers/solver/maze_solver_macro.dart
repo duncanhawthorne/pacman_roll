@@ -27,7 +27,10 @@ extension _MazeSolverMacro on MazeSolver {
     );
 
     final Set<(int, int)> trailSet = _adapter.homingGhosts
-        ? _recentTrail.map((((int, int), double) e) => e.$1).toSet()
+        ? _recentTrail
+              .map((((int, int), double) e) => e.$1)
+              .where(((int, int) c) => c != pacCell)
+              .toSet()
         : <(int, int)>{};
     final int pacGhostDist = ghostDist[pacCell.$1][pacCell.$2];
     final bool earlyGame = ghostCount <= 6;
@@ -41,16 +44,27 @@ extension _MazeSolverMacro on MazeSolver {
 
     // Compute centroid of active dangerous ghosts to bias staying "above" them
     // (opposite gravity direction) so falling ghosts fall away from Pacman.
+    // On homing levels, weight same-half threats heavily so a large compacted
+    // pack parked in the other half doesn't mask fresh local threats.
     final List<SolverGhost> activeGhosts = _dangerousGhosts();
     double ghostCenterX = 0;
     double ghostCenterY = 0;
     if (activeGhosts.isNotEmpty) {
+      double wSum = 0;
+      final int splitR = _rows ~/ 2;
+      final bool pacTop = pacCell.$1 < splitR;
       for (final SolverGhost g in activeGhosts) {
-        ghostCenterX += g.position.x;
-        ghostCenterY += g.position.y;
+        double w = 1.0;
+        if (_adapter.homingGhosts) {
+          final bool gTop = _worldToCell(g.position).$1 < splitR;
+          w = gTop == pacTop ? 3.5 : 0.6;
+        }
+        ghostCenterX += g.position.x * w;
+        ghostCenterY += g.position.y * w;
+        wSum += w;
       }
-      ghostCenterX /= activeGhosts.length;
-      ghostCenterY /= activeGhosts.length;
+      ghostCenterX /= wSum;
+      ghostCenterY /= wSum;
     }
     final double bw = _adapter.blockWidth;
 
@@ -88,10 +102,13 @@ extension _MazeSolverMacro on MazeSolver {
         (c.$2 - ghostStartCell.$2).abs() <= 5;
     int topRem = 0;
     int topNonCageRem = 0;
+    int botRem = 0;
     for (final (int, int) c in pelletByCell.keys) {
       if (c.$1 <= topHalfMaxRow) {
         topRem++;
         if (!isNearCage(c)) topNonCageRem++;
+      } else {
+        botRem++;
       }
     }
 
@@ -109,8 +126,94 @@ extension _MazeSolverMacro on MazeSolver {
         _adapter.useScriptedOpening &&
         deaths == 0 &&
         _openingWaypointIdx < openRoute.length;
-    String macroPhase = inOpening ? 'open' : (topRem > 0 ? 'top' : 'bot');
+
+    // Multi-Pass "Hit-and-Run + Half-Flush" for homing levels (L7-L10):
+    // clear Top cleanly first (via the zero-backtrack opening route while
+    // ghost count is tiny and starting ghosts sink into Bottom), then sweep
+    // Bottom. After the opening, if the active half gets genuinely congested
+    // (>= 6 ghosts), evacuate immediately to the other half so gravity
+    // compacts the old half's ghosts into a single pack.
+    _lastTopRem = topRem;
+    _lastBotRem = botRem;
+    if (_adapter.homingGhosts) {
+      int topGhosts = 0;
+      int botGhosts = 0;
+      for (final SolverGhost g in activeGhosts) {
+        final int gr = _worldToCell(g.position).$1;
+        if (gr < midR) {
+          topGhosts++;
+        } else {
+          botGhosts++;
+        }
+      }
+      _lastTopGhosts = topGhosts;
+      _lastBotGhosts = botGhosts;
+      final String prevHalf = _homingActiveHalf;
+      String switchReason = '';
+      if (topRem == 0 && botRem > 0) {
+        if (_homingActiveHalf != 'bot') {
+          _homingActiveHalf = 'bot';
+          _homingHalfSwitchSec = _elapsedSec;
+          switchReason = 'topClean';
+        }
+      } else if (botRem == 0 && topRem > 0) {
+        if (_homingActiveHalf != 'top') {
+          _homingActiveHalf = 'top';
+          _homingHalfSwitchSec = _elapsedSec;
+          switchReason = 'botClean';
+        }
+      } else if (!inOpening && topRem > 0 && botRem > 0) {
+        final bool activeIsTop = _homingActiveHalf == 'top';
+        final int activeG = activeIsTop ? topGhosts : botGhosts;
+        final int otherG = activeIsTop ? botGhosts : topGhosts;
+        final int activeRem = activeIsTop ? topRem : botRem;
+        final double sinceSwitch = _elapsedSec - _homingHalfSwitchSec;
+        final double hungerSec = _elapsedSec - _lastPelletEatSec;
+        final bool inTargetHalfNow = activeIsTop
+            ? pacCell.$1 <= topHalfMaxRow + 2
+            : pacCell.$1 >= midR - 2;
+        final bool congestedSwitch =
+            inTargetHalfNow &&
+            activeRem > 6 &&
+            sinceSwitch >= 6.5 &&
+            ((activeG >= 5 && activeG >= otherG + 2) ||
+                activeG >= 6 ||
+                (hungerSec >= 3.5 && activeG >= 4));
+        final bool pushedIntoOtherHalf =
+            sinceSwitch >= 6.0 &&
+            ((activeIsTop &&
+                    pacCell.$1 >= midR + 3 &&
+                    botGhosts <= topGhosts) ||
+                (!activeIsTop &&
+                    pacCell.$1 <= topHalfMaxRow &&
+                    topGhosts <= botGhosts));
+        if (congestedSwitch || pushedIntoOtherHalf) {
+          _homingActiveHalf = activeIsTop ? 'bot' : 'top';
+          _homingHalfSwitchSec = _elapsedSec;
+          switchReason = congestedSwitch ? 'congested' : 'pushed';
+        }
+      }
+      if (_homingActiveHalf != prevHalf) {
+        _homingHalfSwitchCount++;
+        _adapter.logLine(
+          '[SLV EVT=HALF L${_adapter.levelNumber} t=${_adapter.stopwatchSec.toStringAsFixed(1)}s] '
+          '$prevHalf->$_homingActiveHalf($switchReason) '
+          'top=${topGhosts}g/${topRem}p bot=${botGhosts}g/${botRem}p '
+          'p=(${pacCell.$2},${pacCell.$1})',
+        );
+      }
+    }
+    String macroPhase = inOpening
+        ? 'open'
+        : (_adapter.homingGhosts
+              ? _homingActiveHalf
+              : (topRem > 0 ? 'top' : 'bot'));
     _lastMacroPhase = macroPhase;
+    _homingAirlockActive =
+        _adapter.homingGhosts &&
+        !inOpening &&
+        ((_homingActiveHalf == 'top' && pacCell.$1 >= midR - 2) ||
+            (_homingActiveHalf == 'bot' && pacCell.$1 <= topHalfMaxRow + 2));
 
     if (macroPhase == 'open') {
       final ({
@@ -127,7 +230,9 @@ extension _MazeSolverMacro on MazeSolver {
       // Opening waypoint was blocked by ghosts: fall through into `'top'` or
       // `'bot'` so top-down cage attack and bottom-half inverted high ground
       // remain active.
-      macroPhase = topRem > 0 ? 'top' : 'bot';
+      macroPhase = _adapter.homingGhosts
+          ? _homingActiveHalf
+          : (topRem > 0 ? 'top' : 'bot');
       _lastMacroPhase = macroPhase;
     }
 
@@ -236,9 +341,18 @@ extension _MazeSolverMacro on MazeSolver {
       }
       if (macroPhase == 'top') {
         if (isNearCage(cell)) {
-          return (_adapter.homingGhosts || cageCellSafeNow(cell))
-              ? 28.0
-              : -24.0;
+          if (_adapter.homingGhosts) {
+            // Avoid diving into tight cage pockets when the top half already
+            // has >= 4 ghosts; flip halves to flush top clean first.
+            return _homingSameHalfGhosts >= 4 ? -30.0 : 28.0;
+          }
+          return cageCellSafeNow(cell) ? 28.0 : -24.0;
+        }
+        // When intentionally switching to top half on a homing level, commit
+        // decisively to crossing via airlock instead of ping-ponging back for
+        // local bottom-half alcoves.
+        if (_adapter.homingGhosts && _homingAirlockActive) {
+          return cell.$1 <= topHalfMaxRow ? 42.0 : -40.0;
         }
         // When Pacman is already in the bottom half (e.g. pushed down by
         // evasion), don't starve trying to climb back through a wall of ghosts
@@ -272,9 +386,15 @@ extension _MazeSolverMacro on MazeSolver {
             return 12.0;
           }
           // Bottom-up sweep on homing levels (L7-L10): clear row 29 and
-          // bottom corners first while ghost count is low.
+          // bottom corners first while ghost count is low. Only strongly
+          // deprioritize top pellets when Pacman is already in the bottom half
+          // (so if Pacman is already at a top corner with pellets right next
+          // to it, finish them instead of reversing into its wake).
+          if (cell.$1 <= topHalfMaxRow) {
+            return pacCell.$1 <= topHalfMaxRow ? 10.0 : -34.0;
+          }
           if (cell.$1 >= _rows - 4) {
-            return ghostCount <= 14 ? 32.0 : 22.0;
+            return ghostCount <= 14 ? 32.0 : 24.0;
           }
           if (cell.$1 >= _rows - 8) {
             return 22.0;
@@ -410,21 +530,28 @@ extension _MazeSolverMacro on MazeSolver {
           if (tag == 'free' && qRem <= 12) tag = 'quad';
         }
 
-        // Forward-flow bias: prefer pellets aligned with current velocity
-        // (stronger on homing levels to prevent hairpin reversals into wakes).
+        // Forward-flow bias: prefer pellets aligned with current velocity.
+        // On homing levels ("Snake Mode"), strongly penalize >110 deg hairpin
+        // reversals that drive back into our trailing wake.
         if (speed > 2.0) {
           final double dx = p.position.x - pac.position.x;
           final double dy = p.position.y - pac.position.y;
           final double len = sqrt(dx * dx + dy * dy);
           if (len > 1e-4) {
             final double dot = (dx / len) * vxNorm + (dy / len) * vyNorm;
-            cost -= dot * (_adapter.homingGhosts ? 4.5 : 2.2);
+            cost -= dot * (_adapter.homingGhosts ? 6.0 : 2.2);
+            if (_adapter.homingGhosts && dot < -0.35 && d <= 14) {
+              cost += (-dot) * 9.0;
+            }
           }
         }
 
         // Dead-end / pocket escape-margin check: clear pockets early while
         // ghost count is low, but avoid diving into a 1-exit pocket if a ghost
         // is close enough to trap Pacman inside.
+        // On homing levels, also apply Spawn-Clock Pocket Gating: do not enter
+        // a tight pocket right before a spawn tick (<= 0.85s) where the newly
+        // spawned ghost would seal the exit; dive in right after a spawn tick.
         final int deg = _cellDegree[c.$1][c.$2];
         if (deg <= 2) {
           if (earlyGame) {
@@ -432,6 +559,14 @@ extension _MazeSolverMacro on MazeSolver {
           } else if (ghostDist[c.$1][c.$2] <= d + 4) {
             cost += 8.0;
           }
+        }
+        if (_adapter.homingGhosts &&
+            _adapter.ghostSpawnTimerLength >= 2 &&
+            _timeToNextHomingSpawnSec <= 0.85 &&
+            (deg <= 2 || isNearCage(c)) &&
+            d >= 2 &&
+            d <= 12) {
+          cost += 16.0;
         }
 
         // Fixed-spawner early-clear: clear pellets 4..9 blocks from ghostStart
@@ -449,11 +584,11 @@ extension _MazeSolverMacro on MazeSolver {
         if (_adapter.homingGhosts) {
           final double normR = ((c.$1 / max(1, _rows - 1)) - 0.5).abs();
           final double normC = ((c.$2 / max(1, _cols - 1)) - 0.5).abs();
-          cost -= (normR + normC) * 2.5;
+          cost -= (normR + normC) * 3.0;
           if (tag == 'free') tag = 'loop';
         }
         if (trailSet.isNotEmpty && trailSet.contains(c)) {
-          cost += _adapter.homingGhosts ? 14.0 : 6.0;
+          cost += _adapter.homingGhosts ? 18.0 : 6.0;
         }
 
         // Opportunistically grab super pellets when ghosts are nearby or dense.
