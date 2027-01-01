@@ -374,8 +374,7 @@ class SolverFastRunner extends ChangeNotifier {
             '${won ? 'WIN' : (wallTimedOut ? 'WALL_TIMEOUT' : 'FAIL')} '
             'wall=${wallSec.toStringAsFixed(1)}s sim=${simSec.toStringAsFixed(1)}s '
             'rem=$rem d=$deaths';
-        // ignore: avoid_print
-        print(line);
+        FlameSolverAdapter.printSolverLog(line);
         _results.add(line);
         notifyListeners();
       }
@@ -387,16 +386,13 @@ class SolverFastRunner extends ChangeNotifier {
             'avgRem=${(totalRem / completed).toStringAsFixed(1)} '
             'avgTime=${(totalSimSec / completed).toStringAsFixed(1)}s'
             '${failedSeeds.isNotEmpty ? ' failedSeeds=$failedSeeds' : ''}';
-        // ignore: avoid_print
-        print(summary);
+        FlameSolverAdapter.printSolverLog(summary);
         for (final ({String header, List<String> logs}) f in detailedFailures) {
-          // ignore: avoid_print
-          print(f.header);
+          FlameSolverAdapter.printSolverLog(f.header);
           if (!FlameSolverAdapter.printAllSolverLogs) {
             for (final String l in f.logs) {
               if (FlameSolverAdapter.shouldPrintSolverLog(l)) {
-                // ignore: avoid_print
-                print(l);
+                FlameSolverAdapter.printSolverLog(l);
               }
             }
           }

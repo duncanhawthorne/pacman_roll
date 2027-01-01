@@ -155,6 +155,12 @@ class FlameSolverAdapter implements SolverWorldAdapter {
         message.startsWith('[IMPACT t=');
   }
 
+  static void printSolverLog(String message) {
+    debugPrint(message);
+    // ignore: avoid_print
+    print(message);
+  }
+
   @override
   void logLine(String message) {
     if (MazeSolver.profilingEnabled &&
@@ -168,7 +174,7 @@ class FlameSolverAdapter implements SolverWorldAdapter {
     }
     if (printAllSolverLogs ||
         (sink == null && shouldPrintSolverLog(message))) {
-      debugPrint(message);
+      printSolverLog(message);
     }
   }
 }
