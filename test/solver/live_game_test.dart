@@ -186,8 +186,8 @@ void main() {
           );
           await _pumpGameLifecycle(game, steps: 10);
           final List<String> logs = <String>[];
-          // When debugging a single forced seed, stream all solver logs
-          // directly to the console instead of buffering only for failures.
+          // A single forced seed streams compact periodic and death-recorder
+          // logs; set printAllSolverLogs to include every solver log.
           FlameSolverAdapter.logCaptureBuffer = forcedSeed != null
               ? null
               : logs;

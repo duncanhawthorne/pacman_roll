@@ -141,15 +141,33 @@ class FlameSolverAdapter implements SolverWorldAdapter {
   /// every tick to the console.
   static List<String>? logCaptureBuffer;
 
+  /// Set true to print every captured solver log instead of the compact
+  /// periodic/death-recorder output.
+  static bool printAllSolverLogs = false;
+
+  static bool shouldPrintSolverLog(String message) {
+    if (printAllSolverLogs) return true;
+    return message.startsWith('[SLV TICK') ||
+        message.startsWith('[SLV EVT=') ||
+        message.startsWith('[SLV SUMMARY') ||
+        message.startsWith('--- [BLACKBOX') ||
+        message.startsWith('[BB t=') ||
+        message.startsWith('[IMPACT t=');
+  }
+
   @override
   void logLine(String message) {
-    if (MazeSolver.profilingEnabled && !message.startsWith('[SLV PROF')) {
+    if (MazeSolver.profilingEnabled &&
+        !message.startsWith('[SLV PROF') &&
+        !printAllSolverLogs) {
       return;
     }
     final List<String>? sink = logCaptureBuffer;
     if (sink != null) {
       sink.add(message);
-    } else {
+    }
+    if (printAllSolverLogs ||
+        (sink == null && shouldPrintSolverLog(message))) {
       debugPrint(message);
     }
   }

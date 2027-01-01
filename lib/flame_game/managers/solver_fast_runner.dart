@@ -333,9 +333,13 @@ class SolverFastRunner extends ChangeNotifier {
         for (final ({String header, List<String> logs}) f in detailedFailures) {
           // ignore: avoid_print
           print(f.header);
-          for (final String l in f.logs) {
-            // ignore: avoid_print
-            print(l);
+          if (!FlameSolverAdapter.printAllSolverLogs) {
+            for (final String l in f.logs) {
+              if (FlameSolverAdapter.shouldPrintSolverLog(l)) {
+                // ignore: avoid_print
+                print(l);
+              }
+            }
           }
         }
         _status = _cancelRequested ? 'Stopped. $summary' : 'Done. $summary';
