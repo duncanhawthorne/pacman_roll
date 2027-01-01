@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -82,6 +84,10 @@ class GameWonDialog extends StatelessWidget {
                 borderColor: showNextButton ? Palette.transp.color : null,
               ),
               onPressed: () {
+                if (game.fastRunner.resultSummary != null) {
+                  unawaited(game.fastRunner.restartLastRun());
+                  return;
+                }
                 game.fastRunner.clearResultSummary();
                 game.overlays.remove(GameScreen.wonDialogKey);
                 game.playState = PlayState.gaming;

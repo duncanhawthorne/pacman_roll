@@ -189,7 +189,7 @@ class _LevelChooseDialogState extends State<LevelChooseDialog> {
                   TextButton(
                     style: buttonStyle(borderColor: Palette.warning.color),
                     onPressed: () {
-                      unawaited(game.fastRunner.stopAndReset());
+                      unawaited(game.fastRunner.restartLastRun());
                     },
                     child: const Text('Reset', style: textStyleBody),
                   ),

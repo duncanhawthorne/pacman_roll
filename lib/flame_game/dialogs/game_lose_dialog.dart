@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../../level_selection/levels.dart';
@@ -47,6 +49,10 @@ class GameLoseDialog extends StatelessWidget {
             TextButton(
               style: buttonStyle(),
               onPressed: () {
+                if (game.fastRunner.resultSummary != null) {
+                  unawaited(game.fastRunner.restartLastRun());
+                  return;
+                }
                 game.fastRunner.clearResultSummary();
                 game.overlays.remove(GameScreen.loseDialogKey);
                 game

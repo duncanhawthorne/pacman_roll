@@ -43,6 +43,9 @@ class SolverFastRunner extends ChangeNotifier {
   bool _cancelRequested = false;
   bool _showSummaryOnFinish = true;
   Future<void>? _activeRun;
+  int? _lastLevelNum;
+  int? _lastForcedSeed;
+  int _lastRunCount = 1;
 
   String _status = 'Ready.';
   final List<String> _results = <String>[];
@@ -88,6 +91,9 @@ class SolverFastRunner extends ChangeNotifier {
     _running = true;
     _cancelRequested = false;
     _showSummaryOnFinish = true;
+    _lastLevelNum = levelNum;
+    _lastForcedSeed = forcedSeed;
+    _lastRunCount = runs;
     _results.clear();
     _resultSummary = null;
     _status = 'Starting L$levelNum (${seeds.length} run(s))...';
@@ -103,6 +109,24 @@ class SolverFastRunner extends ChangeNotifier {
     );
     _activeRun = runFuture;
     return runFuture;
+  }
+
+  /// Cancels an active run and starts the same configured fast run again.
+  Future<void> restartLastRun() async {
+    final int? levelNum = _lastLevelNum;
+    if (levelNum == null) return;
+    if (_running) {
+      _cancelRequested = true;
+      _showSummaryOnFinish = false;
+      _game?.overlays.remove(GameScreen.startDialogKey);
+      final Future<void>? pending = _activeRun;
+      if (pending != null) await pending;
+    }
+    await start(
+      levelNum: levelNum,
+      forcedSeed: _lastForcedSeed,
+      runs: _lastRunCount,
+    );
   }
 
   /// Stops an active fast run. When [showSummary] is true, shows its partial
