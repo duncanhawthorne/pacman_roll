@@ -12,6 +12,7 @@ import '../../style/palette.dart';
 import '../../utils/constants.dart';
 import '../custom_game.dart';
 import '../game_screen.dart';
+import '../managers/drag_rotation.dart';
 import '../managers/maze_solver.dart';
 import '../managers/solver_fast_runner.dart';
 import '../maze/maze.dart';
@@ -274,24 +275,51 @@ class _LevelChooseDialogState extends State<LevelChooseDialog> {
   }
 
   Widget _debugOptions(BuildContext context, bool fastRunning) {
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.center,
+    final bool solverRunActive =
+        fastRunning ||
+        (MazeSolver.enabled && widget.game.lifecycle.stopwatchStarted);
+    return Column(
       children: <Widget>[
-        Checkbox(
-          value: widget.autoSolve,
-          onChanged: fastRunning
-              ? null
-              : (bool? value) => _updateUrl(context, autoSolve: value ?? false),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: <Widget>[
+            Checkbox(
+              value: widget.autoSolve,
+              onChanged: fastRunning
+                  ? null
+                  : (bool? value) =>
+                        _updateUrl(context, autoSolve: value ?? false),
+            ),
+            const Text('Auto Solve', style: textStyleBody),
+            const SizedBox(width: 12),
+            Checkbox(
+              value: widget.fastRun,
+              onChanged: fastRunning
+                  ? null
+                  : (bool? value) =>
+                        _updateUrl(context, fastRun: value ?? false),
+            ),
+            const Text('Fast Test', style: textStyleBody),
+          ],
         ),
-        const Text('Auto Solve', style: textStyleBody),
-        const SizedBox(width: 12),
-        Checkbox(
-          value: widget.fastRun,
-          onChanged: fastRunning
-              ? null
-              : (bool? value) => _updateUrl(context, fastRun: value ?? false),
-        ),
-        const Text('Fast Test', style: textStyleBody),
+        if (kDebugMode)
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: <Widget>[
+              Checkbox(
+                value: DragRotation.solverCameraRotationEnabled,
+                onChanged: solverRunActive
+                    ? null
+                    : (bool? value) {
+                        setState(() {
+                          DragRotation.solverCameraRotationEnabled =
+                              value ?? false;
+                        });
+                      },
+              ),
+              const Text('Maze Rotatable', style: textStyleBody),
+            ],
+          ),
       ],
     );
   }

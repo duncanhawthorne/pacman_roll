@@ -134,7 +134,10 @@ class DragRotation extends BaseComponent with HasGameRef<CustomGame> {
 
   static const bool _reversedRotation = false;
 
-  static bool get _kRotatingCamera => !kDebugMode || !MazeSolver.enabled;
+  static bool solverCameraRotationEnabled = false;
+
+  static bool get _kRotatingCamera =>
+      !kDebugMode || !MazeSolver.enabled || solverCameraRotationEnabled;
 
   /// Gets the current camera (maze) angle.
   double get _cameraAngle =>
