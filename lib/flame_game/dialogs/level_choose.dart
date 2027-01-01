@@ -220,7 +220,10 @@ class _LevelChooseDialogState extends State<LevelChooseDialog> {
                       onPressed: () {
                         final Map<String, String> queryParameters =
                             GoRouterState.of(context).uri.queryParameters;
-                        if (queryParameters[autoSolveUrlKey]?.toLowerCase() ==
+                        if (game.fastRunner.isAutoSolveRun) {
+                          unawaited(game.fastRunner.restartLastRun());
+                        } else if (queryParameters[autoSolveUrlKey]
+                                    ?.toLowerCase() ==
                                 'true' ||
                             queryParameters[fastRunUrlKey]?.toLowerCase() ==
                                 'true') {

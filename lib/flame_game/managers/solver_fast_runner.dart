@@ -58,6 +58,7 @@ class SolverFastRunner extends ChangeNotifier {
 
   bool get isRunning => _running;
   bool get hasLastRun => _lastRunMode != null;
+  bool get isAutoSolveRun => _lastRunMode == _LastSolverRunMode.autoSolve;
   String get status => _status;
   List<String> get results => List<String>.unmodifiable(_results);
   String? get resultSummary => _resultSummary;
