@@ -444,7 +444,8 @@ Widget mazeSelectorReal(BuildContext context, CustomGame game) {
   final int maxLevelToShowCache = _maxLevelToShow(game);
   return !enableMazeSelector ||
           maxLevelToShowCache == 1 ||
-          game.level.isTutorial
+          game.level.isTutorial ||
+          isMiniTestMazeId(game.level.number)
       ? const SizedBox.shrink()
       : bodyWidget(
           child: Column(
