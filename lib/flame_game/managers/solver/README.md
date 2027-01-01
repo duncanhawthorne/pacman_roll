@@ -19,3 +19,23 @@ When running automated solver tests — both the **in-browser Chrome Fast Runner
 - `lib/flame_game/game_screen.dart`: owns `SolverFastRunner` above `CustomGame` and exposes `_rebuildGameForFastTest`, which unmounts the old `GameWidget`, calls `disposeInstanceForTest()`, mounts a fresh `GameWidget(key: ValueKey('play session $_gameGeneration'))`, and awaits startup mount.
 - `lib/flame_game/managers/solver_fast_runner.dart`: calls `_rebuildGame` before every seed so Run 1..N match identically.
 - `test/solver/live_game_test.dart`: calls `_createFreshTestGame` / `_disposeTestGame` per seed.
+
+## Chrome URL Debug Options
+
+The live Chrome game accepts debug options as query parameters. They default
+to off and only take effect in debug builds:
+
+```text
+/?level=6&autosolve=true
+/?level=9&fastrun=true
+/?level=9&fastrun=true&seed=1900
+/?level=9&fastrun=true&seed=all
+```
+
+`autosolve=true` enables the live maze solver during normal-speed gameplay.
+`fastrun=true` starts the fast runner on the selected level and enables the
+solver, using that level's default seed when `seed` is omitted.
+`seed=<integer>` runs only that seed; `seed=all` runs the ten standard seeds
+(`1000 + level * 100` through the next nine seeds). Both options default to off.
+The level chooser exposes these URL-backed options; press **Play** to start the
+selected normal or fast run.

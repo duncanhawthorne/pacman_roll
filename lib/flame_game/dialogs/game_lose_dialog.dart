@@ -18,6 +18,7 @@ class GameLoseDialog extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final String? fastSummary = game.fastRunner.resultSummary;
     return popupDialog(
       children: <Widget>[
         titleText(text: 'Game Over'),
@@ -27,6 +28,18 @@ class GameLoseDialog extends StatelessWidget {
             style: textStyleBody,
           ),
         ),
+        if (fastSummary != null)
+          bodyWidget(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 160),
+              child: SingleChildScrollView(
+                child: Text(
+                  fastSummary,
+                  style: textStyleBody.copyWith(fontSize: 10),
+                ),
+              ),
+            ),
+          ),
         levelSelector(context, game),
         mazeSelector(context, game),
         bottomRowWidget(
@@ -34,6 +47,7 @@ class GameLoseDialog extends StatelessWidget {
             TextButton(
               style: buttonStyle(),
               onPressed: () {
+                game.fastRunner.clearResultSummary();
                 game.overlays.remove(GameScreen.loseDialogKey);
                 game
                   ..resetAndStart()

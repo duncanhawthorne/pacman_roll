@@ -7,47 +7,22 @@ import '../custom_game.dart';
 import '../game_screen.dart';
 import 'solver/flame_solver_adapter.dart';
 
-/// Debug-only auto-run configuration for rapid Chrome hot-restart iteration.
-///
-/// Enable either via `--dart-define` flags on `flutter run -d chrome`:
-///   --dart-define=AUTO_FAST_LEVEL=9
-///   --dart-define=AUTO_FAST_SEED=1900   (optional; omit for a batch)
-///   --dart-define=AUTO_FAST_RUNS=10     (optional; default 10)
-///
-/// Or by temporarily setting the in-code overrides below before sending `R`
-/// (hot restart) so level/seed/runs can be changed without restarting Chrome.
-const int? kAutoFastRunLevelOverride = null;
-const int? kAutoFastRunSeedOverride = null;
-const int? kAutoFastRunRunsOverride = null;
+/// First seed in the standard deterministic sequence for a level.
+int defaultSolverSeed(int levelNum) => 1000 + levelNum * 100;
 
-int? get autoFastRunLevel {
-  if (!kDebugMode) return null;
-  if (kAutoFastRunLevelOverride != null) return kAutoFastRunLevelOverride;
-  const String raw = String.fromEnvironment('AUTO_FAST_LEVEL');
-  return raw.isEmpty ? null : int.tryParse(raw);
-}
+int solverSeedForRun(int levelNum, int runIndex) =>
+    defaultSolverSeed(levelNum) + runIndex;
 
-int? get autoFastRunSeed {
-  if (!kDebugMode) return null;
-  if (kAutoFastRunSeedOverride != null) return kAutoFastRunSeedOverride;
-  const String raw = String.fromEnvironment('AUTO_FAST_SEED');
-  return raw.isEmpty ? null : int.tryParse(raw);
-}
-
-int get autoFastRunRuns {
-  if (kAutoFastRunRunsOverride != null) {
-    return kAutoFastRunRunsOverride!.clamp(1, 50);
-  }
-  const String raw = String.fromEnvironment('AUTO_FAST_RUNS');
-  return (int.tryParse(raw) ?? 10).clamp(1, 50);
-}
+/// The ten standard deterministic seeds used for each level.
+List<int> standardSolverSeeds(int levelNum) =>
+    List<int>.generate(10, (int i) => solverSeedForRun(levelNum, i));
 
 /// Persistent controller for the debug-only in-browser fast batch runner.
 ///
 /// Owned by [GameScreen] so it survives full [CustomGame] + [CustomWorld]
 /// teardown/recreation between seeded runs, keeps executing after the dialog is
 /// hidden, can be paused/stopped/reset from the top-left hamburger menu, and
-/// automatically pops the results dialog back up when finished.
+/// shows the run summary in the normal win/loss overlay when finished.
 class SolverFastRunner extends ChangeNotifier {
   SolverFastRunner({
     Future<CustomGame> Function({required int levelNum})? rebuildGame,
@@ -66,21 +41,22 @@ class SolverFastRunner extends ChangeNotifier {
 
   bool _running = false;
   bool _cancelRequested = false;
-  bool _showResultsOnFinish = true;
+  bool _showSummaryOnFinish = true;
   Future<void>? _activeRun;
 
-  String _status = 'Ready. Leave Seed blank to run 10 seeded runs.';
+  String _status = 'Ready.';
   final List<String> _results = <String>[];
-
-  /// Persisted form values so reopening the dialog remembers the last inputs.
-  String? levelText;
-  String seedText = '';
-  String runsText = '10';
-  String savedBatchRunsText = '10';
+  String? _resultSummary;
 
   bool get isRunning => _running;
   String get status => _status;
   List<String> get results => List<String>.unmodifiable(_results);
+  String? get resultSummary => _resultSummary;
+
+  void clearResultSummary() {
+    _resultSummary = null;
+    notifyListeners();
+  }
 
   Future<void> _pumpLifecycle(CustomGame targetGame, {int steps = 10}) async {
     for (int i = 0; i < steps; i++) {
@@ -94,8 +70,8 @@ class SolverFastRunner extends ChangeNotifier {
   /// When [forcedSeed] is non-null, strictly runs that single seed regardless
   /// of [runs]. Immediately hides all dialog overlays so the live game is
   /// visible during execution, tears down and recreates a fresh [CustomGame]
-  /// before each run for 100% repeat-run determinism, then pops up
-  /// [GameScreen.fastRunnerDialogKey] when done.
+  /// before each run for 100% repeat-run determinism, then shows the normal
+  /// win/loss overlay with the run summary.
   Future<void> start({
     required int levelNum,
     int? forcedSeed,
@@ -105,12 +81,15 @@ class SolverFastRunner extends ChangeNotifier {
 
     final List<int> seeds = forcedSeed != null
         ? <int>[forcedSeed]
-        : List<int>.generate(runs, (int i) => 1000 + levelNum * 100 + i);
+        : runs == 10
+        ? standardSolverSeeds(levelNum)
+        : List<int>.generate(runs, (int i) => solverSeedForRun(levelNum, i));
 
     _running = true;
     _cancelRequested = false;
-    _showResultsOnFinish = true;
+    _showSummaryOnFinish = true;
     _results.clear();
+    _resultSummary = null;
     _status = 'Starting L$levelNum (${seeds.length} run(s))...';
     notifyListeners();
 
@@ -126,21 +105,21 @@ class SolverFastRunner extends ChangeNotifier {
     return runFuture;
   }
 
-  /// Stops an active fast run. When [showResultsDialog] is true, pops up the
-  /// Fast Runner dialog with partial results once the loop exits.
-  void stop({bool showResultsDialog = true}) {
+  /// Stops an active fast run. When [showSummary] is true, shows its partial
+  /// summary in the normal win/loss overlay once the loop exits.
+  void stop({bool showSummary = true}) {
     if (!_running) return;
     _cancelRequested = true;
-    _showResultsOnFinish = showResultsDialog;
+    _showSummaryOnFinish = showSummary;
     _game?.overlays.remove(GameScreen.startDialogKey);
     notifyListeners();
   }
 
-  /// Stops an active fast run cleanly (without showing the results dialog) and
+  /// Stops an active fast run cleanly (without showing a summary) and
   /// resets the current level back into a fresh live run.
   Future<void> stopAndReset() async {
     _cancelRequested = true;
-    _showResultsOnFinish = false;
+    _showSummaryOnFinish = false;
     _game?.overlays.remove(GameScreen.startDialogKey);
     final Future<void>? pending = _activeRun;
     if (pending != null) {
@@ -148,6 +127,8 @@ class SolverFastRunner extends ChangeNotifier {
     }
     final CustomGame? g = _game;
     if (g == null) return;
+    _resultSummary = null;
+    _results.clear();
     g.dialogs.clean();
     await g.reset();
     g
@@ -334,6 +315,7 @@ class SolverFastRunner extends ChangeNotifier {
           }
         }
         _status = _cancelRequested ? 'Stopped. $summary' : 'Done. $summary';
+        _resultSummary = '${_results.join('\n')}\n$summary';
       } else {
         _status = 'Stopped.';
       }
@@ -341,11 +323,20 @@ class SolverFastRunner extends ChangeNotifier {
       FlameSolverAdapter.logCaptureBuffer = null;
       _game?.fastRunnerActive = false;
       _running = false;
-      final bool showResults = _showResultsOnFinish;
+      final bool showSummary = _showSummaryOnFinish;
+      if (!showSummary) _resultSummary = null;
       _activeRun = null;
       notifyListeners();
-      if (showResults) {
-        _game?.dialogs.switchTo(GameScreen.fastRunnerDialogKey);
+      if (showSummary) {
+        if (completed == 0) {
+          _game?.dialogs.switchTo(GameScreen.startDialogKey);
+        } else {
+          _game?.dialogs.switchTo(
+            wins == completed
+                ? GameScreen.wonDialogKey
+                : GameScreen.loseDialogKey,
+          );
+        }
       }
     }
   }

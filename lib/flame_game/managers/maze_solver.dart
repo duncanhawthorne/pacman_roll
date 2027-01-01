@@ -123,8 +123,10 @@ class MazeSolver extends BaseComponent
   late final CustomGame game = gameRef;
   late final CustomWorld world = worldRef;
 
-  /// Toggle to enable/disable the automated solver in debug builds.
-  static const bool enabled = kDebugMode && true;
+  /// URL-configurable toggle for the automated solver in debug builds.
+  static bool _enabled = false;
+  static bool get enabled => kDebugMode && _enabled;
+  static set enabled(bool value) => _enabled = value;
 
   /// Temporary profiling mode: records microsecond breakdowns across solver
   /// phases and suppresses normal autosolver telemetry output.

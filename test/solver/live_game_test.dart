@@ -23,6 +23,7 @@ import 'package:pacman_roll/audio/audio_controller.dart';
 import 'package:pacman_roll/flame_game/custom_game.dart';
 import 'package:pacman_roll/flame_game/game_screen.dart';
 import 'package:pacman_roll/flame_game/managers/maze_solver.dart';
+import 'package:pacman_roll/flame_game/managers/solver_fast_runner.dart';
 import 'package:pacman_roll/flame_game/managers/solver/flame_solver_adapter.dart';
 import 'package:pacman_roll/flame_game/maze/maze.dart';
 import 'package:pacman_roll/level_selection/levels.dart';
@@ -97,7 +98,6 @@ Future<CustomGame> _createFreshTestGame({
     GameScreen.beginDialogKey,
     GameScreen.topOverlayKey,
     GameScreen.debugDialogKey,
-    GameScreen.fastRunnerDialogKey,
   ]) {
     g.overlays.addEntry(key, (_, _) => const SizedBox.shrink());
   }
@@ -135,6 +135,7 @@ void main() {
 
   setUpAll(() async {
     TestWidgetsFlutterBinding.ensureInitialized();
+    MazeSolver.enabled = true;
     SharedPreferences.setMockInitialValues(<String, Object>{});
     await initializeForge2D();
     audioController = AudioController()..forceMute = true;
@@ -155,7 +156,7 @@ void main() {
             ? <int>[forcedSeed]
             : List<int>.generate(
                 _solverRuns,
-                (int i) => 1000 + levelNum * 100 + i,
+                (int i) => solverSeedForRun(levelNum, i),
               );
         final int runCount = seeds.length;
         final int minWins = forcedSeed != null ? 1 : (runCount * 0.8).ceil();

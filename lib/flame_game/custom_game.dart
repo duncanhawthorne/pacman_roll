@@ -58,7 +58,7 @@ const bool kDeterministicTimestepEnabled = kDebugMode && true;
 const double kDeterministicDtJitterSec = 0.002;
 
 /// Optional seed override for [kDeterministicTimestepEnabled]. When `null`,
-/// defaults to `1000 + level.number * 100` (e.g. `1600` for Level 6), matching
+/// defaults to [defaultSolverSeed] (e.g. `1600` for Level 6), matching
 /// the first seed in `test/solver/live_game_test.dart`.
 const int? kDeterministicSeedOverride = null;
 
@@ -175,7 +175,7 @@ class CustomGame extends Forge2DGame<CustomWorld>
   int? _pendingDeterministicSeed;
 
   /// When true, ignores Flame's rAF `update(dt)` ticks (while still rendering
-  /// the live canvas!) so `SolverFastRunnerDialog` drives all physics steps
+  /// the live canvas!) so [SolverFastRunner] drives all physics steps
   /// deterministically via [fastRunnerStep].
   bool fastRunnerActive = false;
   bool _fastRunnerStepping = false;
@@ -200,7 +200,7 @@ class CustomGame extends Forge2DGame<CustomWorld>
   int get worldResetCount => _worldResetCount;
 
   /// Arms the global [random] and per-frame `dt` jitter RNGs with [seed]
-  /// (defaults to `kDeterministicSeedOverride ?? 1000 + level.number * 100`).
+  /// (defaults to `kDeterministicSeedOverride ?? defaultSolverSeed(level.number)`).
   int armDeterministicRun({int? seed}) {
     if (seed != null) {
       _pendingDeterministicSeed = seed;
@@ -209,7 +209,7 @@ class CustomGame extends Forge2DGame<CustomWorld>
         seed ??
         _pendingDeterministicSeed ??
         kDeterministicSeedOverride ??
-        (1000 + level.number * 100);
+        defaultSolverSeed(level.number);
     reseedRandom(resolved);
     _deterministicDtRng = Random(resolved ^ 0x5A5A5A5A);
     debugPrint('[DETERMINISTIC L${level.number}] armed seed=$resolved');
@@ -220,16 +220,15 @@ class CustomGame extends Forge2DGame<CustomWorld>
   double nextDeterministicDt() {
     const double baseDt = 1.0 / 60.0;
     final Random rng = _deterministicDtRng ??= Random(
-      (kDeterministicSeedOverride ?? (1000 + level.number * 100)) ^ 0x5A5A5A5A,
+      (kDeterministicSeedOverride ?? defaultSolverSeed(level.number)) ^
+          0x5A5A5A5A,
     );
     return baseDt + (rng.nextDouble() * 2.0 - 1.0) * kDeterministicDtJitterSec;
   }
 
   @override
   void update(double dt) {
-    if ((fastRunnerActive ||
-            overlays.isActive(GameScreen.fastRunnerDialogKey)) &&
-        !_fastRunnerStepping) {
+    if (fastRunnerActive && !_fastRunnerStepping) {
       return;
     }
     final bool steppable =

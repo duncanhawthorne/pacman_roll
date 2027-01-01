@@ -3,7 +3,7 @@
 All automated solver testing runs the exact production `CustomGame` + `CustomWorld` + Box2D WASM physics, synchronized 1:1 across three modes:
 
 1. **Live Chrome** (`flutter run -d chrome`) with `kDeterministicTimestepEnabled = true`
-2. **In-Browser Fast Runner** (click **Fast Test** in the main menu while running in Chrome)
+2. **In-Browser Fast Runner** (enable **Fast Test** in the level chooser and press **Play** in Chrome)
 3. **Headless Chrome Terminal Suite** (`test/solver/live_game_test.dart`)
 
 ## Running in Headless Chrome

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math';
 
+import 'package:flutter/foundation.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -12,22 +13,132 @@ import '../../utils/constants.dart';
 import '../custom_game.dart';
 import '../game_screen.dart';
 import '../managers/maze_solver.dart';
+import '../managers/solver_fast_runner.dart';
 import '../maze/maze.dart';
 import '../maze/mini_test_mazes.dart';
 
 /// This dialog is shown before starting the game.
 
 /// Main menu and level/maze selection dialog shown before a game session begins.
-class LevelChooseDialog extends StatelessWidget {
-  const LevelChooseDialog({super.key, required this.level, required this.game});
+class LevelChooseDialog extends StatefulWidget {
+  const LevelChooseDialog({
+    super.key,
+    required this.level,
+    required this.game,
+    required this.autoSolve,
+    required this.fastRun,
+    required this.seed,
+  });
 
   /// The level configuration for the current game session.
   final GameLevel level;
 
   final CustomGame game;
 
+  final bool autoSolve;
+  final bool fastRun;
+  final String? seed;
+
+  @override
+  State<LevelChooseDialog> createState() => _LevelChooseDialogState();
+}
+
+class _LevelChooseDialogState extends State<LevelChooseDialog> {
+  late final TextEditingController _seedController;
+  String? _seedError;
+
+  @override
+  void initState() {
+    super.initState();
+    _seedController = TextEditingController(text: widget.seed ?? '');
+  }
+
+  @override
+  void didUpdateWidget(covariant LevelChooseDialog oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.seed != oldWidget.seed &&
+        _seedController.text != (widget.seed ?? '')) {
+      _seedController.text = widget.seed ?? '';
+    }
+  }
+
+  @override
+  void dispose() {
+    _seedController.dispose();
+    super.dispose();
+  }
+
+  void _updateUrl(
+    BuildContext context, {
+    bool? autoSolve,
+    bool? fastRun,
+    String? seed,
+  }) {
+    final Uri currentUri = GoRouterState.of(context).uri;
+    context.go(
+      gameUriWithOptions(
+        currentUri,
+        autoSolve: autoSolve,
+        fastRun: fastRun,
+        seed: seed,
+      ).toString(),
+    );
+  }
+
+  void _startPlay(BuildContext context) {
+    if (widget.fastRun) {
+      final String seedText = _seedController.text.trim();
+      final bool allSeeds = seedText.toLowerCase() == 'all';
+      final int? forcedSeed = seedText.isEmpty
+          ? defaultSolverSeed(widget.game.level.number)
+          : (allSeeds ? null : int.tryParse(seedText));
+      if (forcedSeed == null && !allSeeds) {
+        setState(() => _seedError = 'Enter an integer seed or "all".');
+        return;
+      }
+      setState(() => _seedError = null);
+      unawaited(
+        widget.game.fastRunner.start(
+          levelNum: widget.game.level.number,
+          forcedSeed: forcedSeed,
+          runs: allSeeds ? 10 : 1,
+        ),
+      );
+      return;
+    }
+
+    if (widget.autoSolve) {
+      final String seedText = _seedController.text.trim();
+      final int? seed = seedText.isEmpty
+          ? defaultSolverSeed(widget.game.level.number)
+          : int.tryParse(seedText);
+      if (seed == null) {
+        setState(
+          () => _seedError =
+              'Auto Solve needs an integer seed; "all" needs Fast Test.',
+        );
+        return;
+      }
+      unawaited(_resetAndStartWithSeed(widget.game, seed));
+      return;
+    }
+
+    setState(() => _seedError = null);
+    widget.game.fastRunner.clearResultSummary();
+    widget.game.overlays.remove(GameScreen.startDialogKey);
+    widget.game.playState = PlayState.gaming;
+  }
+
+  Future<void> _resetAndStartWithSeed(CustomGame game, int seed) async {
+    game.fastRunner.clearResultSummary();
+    game.overlays.remove(GameScreen.startDialogKey);
+    await game.reset(deterministicSeed: seed);
+    game.playState = PlayState.gaming;
+  }
+
   @override
   Widget build(BuildContext context) {
+    final CustomGame game = widget.game;
     assert(!(game.playState == PlayState.playbackMode));
     return ListenableBuilder(
       listenable: game.fastRunner,
@@ -39,6 +150,25 @@ class LevelChooseDialog extends StatelessWidget {
             ...<Widget>[
               levelSelector(context, game),
               mazeSelector(context, game),
+              if (kDebugMode) ...<Widget>[
+                _debugOptions(context, fastRunning),
+                SizedBox(
+                  width: 240,
+                  child: TextField(
+                    controller: _seedController,
+                    enabled: !fastRunning,
+                    decoration: InputDecoration(
+                      labelText: 'Seed (blank=default; all=10 seeds)',
+                      isDense: true,
+                      errorText: _seedError,
+                    ),
+                    onChanged: (String value) {
+                      setState(() => _seedError = null);
+                      _updateUrl(context, seed: value.trim());
+                    },
+                  ),
+                ),
+              ],
             ],
             if (fastRunning)
               Text(
@@ -52,7 +182,7 @@ class LevelChooseDialog extends StatelessWidget {
                   TextButton(
                     style: buttonStyle(borderColor: Palette.warning.color),
                     onPressed: () {
-                      game.fastRunner.stop(showResultsDialog: true);
+                      game.fastRunner.stop(showSummary: true);
                     },
                     child: const Text('Stop Run', style: textStyleBody),
                   ),
@@ -71,15 +201,8 @@ class LevelChooseDialog extends StatelessWidget {
                     child: const Text('Resume', style: textStyleBody),
                   ),
                 ] else ...<Widget>[
-                  if (MazeSolver.enabled)
-                    TextButton(
-                      style: buttonStyle(borderColor: Palette.warning.color),
-                      onPressed: () {
-                        game.dialogs.switchTo(GameScreen.fastRunnerDialogKey);
-                      },
-                      child: const Text('Fast Test', style: textStyleBody),
-                    ),
-                  if (game.lifecycle.stopwatchStarted) ...<Widget>[
+                  if (game.lifecycle.stopwatchStarted &&
+                      !widget.fastRun) ...<Widget>[
                     TextButton(
                       style: buttonStyle(borderColor: Palette.warning.color),
                       onPressed: () {
@@ -100,10 +223,7 @@ class LevelChooseDialog extends StatelessWidget {
                   ] else
                     TextButton(
                       style: buttonStyle(),
-                      onPressed: () {
-                        game.overlays.remove(GameScreen.startDialogKey);
-                        game.playState = PlayState.gaming;
-                      },
+                      onPressed: () => _startPlay(context),
                       child: const Text('Play', style: textStyleBody),
                     ),
                 ],
@@ -112,6 +232,29 @@ class LevelChooseDialog extends StatelessWidget {
           ],
         );
       },
+    );
+  }
+
+  Widget _debugOptions(BuildContext context, bool fastRunning) {
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: <Widget>[
+        Checkbox(
+          value: widget.autoSolve,
+          onChanged: fastRunning
+              ? null
+              : (bool? value) => _updateUrl(context, autoSolve: value ?? false),
+        ),
+        const Text('Auto Solve', style: textStyleBody),
+        const SizedBox(width: 12),
+        Checkbox(
+          value: widget.fastRun,
+          onChanged: fastRunning
+              ? null
+              : (bool? value) => _updateUrl(context, fastRun: value ?? false),
+        ),
+        const Text('Fast Test', style: textStyleBody),
+      ],
     );
   }
 }
@@ -165,10 +308,12 @@ List<Widget> _miniTestMazeRows(BuildContext context, CustomGame game) {
                       ),
                 onPressed: () {
                   if (game.fastRunner.isRunning) {
-                    game.fastRunner.stop(showResultsDialog: false);
+                    game.fastRunner.stop(showSummary: false);
                   }
-                  context.go(
-                    '/?$levelUrlKey=${m.id}&$mazeUrlKey=${m.shortLabel}',
+                  _navigateToLevel(
+                    context,
+                    levelNum: m.id,
+                    mazeName: m.shortLabel,
                   );
                 },
                 child: Text(m.shortLabel, style: textStyleBody),
@@ -229,10 +374,12 @@ Widget levelButtonSingle(BuildContext context, CustomGame game, int levelNum) {
         : buttonStyle(small: true, borderColor: Palette.transp.color),
     onPressed: () {
       if (game.fastRunner.isRunning) {
-        game.fastRunner.stop(showResultsDialog: false);
+        game.fastRunner.stop(showSummary: false);
       }
-      context.go(
-        '/?$levelUrlKey=$levelNum&$mazeUrlKey=${mazeNames[fixedMazeId]}',
+      _navigateToLevel(
+        context,
+        levelNum: levelNum,
+        mazeName: mazeNames[fixedMazeId]!,
       );
     },
     child: Text(
@@ -284,14 +431,31 @@ Widget mazeButtonSingle(BuildContext context, CustomGame game, int mazeId) {
     onPressed: () {
       if (mazeId != maze.mazeId) {
         if (game.fastRunner.isRunning) {
-          game.fastRunner.stop(showResultsDialog: false);
+          game.fastRunner.stop(showSummary: false);
         }
-        context.go(
-          '/?$levelUrlKey=${game.level.number}&$mazeUrlKey=${mazeNames[mazeId]}',
+        _navigateToLevel(
+          context,
+          levelNum: game.level.number,
+          mazeName: mazeNames[mazeId]!,
         );
       }
     },
     child: Text(mazeNames[mazeId] ?? "X", style: textStyleBody),
+  );
+}
+
+void _navigateToLevel(
+  BuildContext context, {
+  required int levelNum,
+  required String mazeName,
+}) {
+  final Uri currentUri = GoRouterState.of(context).uri;
+  context.go(
+    gameUriWithOptions(
+      currentUri,
+      levelNum: levelNum,
+      mazeName: mazeName,
+    ).toString(),
   );
 }
 
@@ -326,7 +490,7 @@ Widget resetWidget(BuildContext context, CustomGame game) {
   return IconButton(
     onPressed: () {
       if (game.fastRunner.isRunning) {
-        game.fastRunner.stop(showResultsDialog: false);
+        game.fastRunner.stop(showSummary: false);
       }
       game.dialogs.toggle(GameScreen.resetDialogKey);
     },

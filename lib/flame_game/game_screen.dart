@@ -1,7 +1,6 @@
 import 'dart:async';
 
 import 'package:flame/game.dart';
-import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
@@ -20,7 +19,6 @@ import 'dialogs/game_won_dialog.dart';
 import 'dialogs/level_choose.dart';
 import 'dialogs/playback_dialog.dart';
 import 'dialogs/reset_dialog.dart';
-import 'dialogs/solver_fast_runner_dialog.dart';
 import 'dialogs/tutorial_dialog.dart';
 import 'managers/solver_fast_runner.dart';
 import 'maze/maze.dart';
@@ -32,13 +30,29 @@ import 'maze/mini_test_mazes.dart';
 /// gets the [AudioController] from the context and passes it into the
 /// [CustomGame] class so that it can play audio.
 class GameScreen extends StatefulWidget {
-  const GameScreen({required this.level, required this.mazeId, super.key});
+  const GameScreen({
+    required this.level,
+    required this.mazeId,
+    this.autoSolve = false,
+    this.fastRun = false,
+    this.seed,
+    super.key,
+  });
 
   /// The level configuration for this session.
   final GameLevel level;
 
   /// The ID of the maze to load.
   final int mazeId;
+
+  /// Whether normal-speed gameplay should run the solver.
+  final bool autoSolve;
+
+  /// Whether to start the debug fast runner from URL configuration.
+  final bool fastRun;
+
+  /// Optional fast-runner seed, or `all` for the standard seed batch.
+  final String? seed;
 
   static const String loseDialogKey = 'lose_dialog';
   static const String wonDialogKey = 'won_dialog';
@@ -48,8 +62,6 @@ class GameScreen extends StatefulWidget {
   static const String beginDialogKey = 'begin_dialog';
   static const String topOverlayKey = 'top_overlay';
   static const String debugDialogKey = 'debug_dialog';
-  static const String fastRunnerDialogKey = 'fast_runner_dialog';
-
   @override
   State<GameScreen> createState() => _GameScreenState();
 }
@@ -61,53 +73,16 @@ class _GameScreenState extends State<GameScreen> {
 
   int _gameGeneration = 0;
   bool _unmountingForRebuild = false;
-  bool _autoFastRunTriggered = false;
   CustomGame? _testRebuiltGame;
   GameLevel? _overrideLevel;
   int? _overrideMazeId;
-
-  @override
-  void initState() {
-    super.initState();
-    final int? levelNum = autoFastRunLevel;
-    if (kDebugMode && levelNum != null && levelNum >= 1 && levelNum <= 10) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted || _autoFastRunTriggered) return;
-        _autoFastRunTriggered = true;
-        unawaited(_triggerAutoFastRun(levelNum));
-      });
-    }
-  }
-
-  Future<void> _triggerAutoFastRun(int levelNum) async {
-    // Wait until the initial CustomGame (including Forge2D WASM init) has
-    // finished loading before tearing it down for the first test run.
-    for (int i = 0; i < 600 && mounted; i++) {
-      final CustomGame? g = _currentGame;
-      if (g != null && g.isLoaded && g.world.isMounted) {
-        break;
-      }
-      await Future<void>.delayed(const Duration(milliseconds: 20));
-    }
-    if (!mounted) return;
-    final int? seed = autoFastRunSeed;
-    final int runs = seed != null ? 1 : autoFastRunRuns;
-    _fastRunner
-      ..levelText = '$levelNum'
-      ..seedText = seed == null ? '' : '$seed'
-      ..runsText = '$runs'
-      ..savedBatchRunsText = '$autoFastRunRuns';
-    unawaited(
-      _fastRunner.start(levelNum: levelNum, forcedSeed: seed, runs: runs),
-    );
-  }
 
   @override
   void didUpdateWidget(covariant GameScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.level.number != oldWidget.level.number ||
         widget.mazeId != oldWidget.mazeId) {
-      // Normal navigation via go_router clears any fast-test level override.
+      // Normal navigation via go_router clears any fast-run level override.
       _overrideLevel = null;
       _overrideMazeId = null;
       _testRebuiltGame = null;
@@ -236,7 +211,13 @@ class _GameScreenState extends State<GameScreen> {
             );
           },
           GameScreen.startDialogKey: (BuildContext context, CustomGame g) {
-            return LevelChooseDialog(level: g.level, game: g);
+            return LevelChooseDialog(
+              level: g.level,
+              game: g,
+              autoSolve: widget.autoSolve,
+              fastRun: widget.fastRun,
+              seed: widget.seed,
+            );
           },
           GameScreen.tutorialDialogKey: (BuildContext context, CustomGame g) {
             return TutorialDialog(game: g);
@@ -249,9 +230,6 @@ class _GameScreenState extends State<GameScreen> {
           },
           GameScreen.debugDialogKey: (BuildContext context, CustomGame g) {
             return DebugDialog(game: g);
-          },
-          GameScreen.fastRunnerDialogKey: (BuildContext context, CustomGame g) {
-            return SolverFastRunnerDialog(game: g);
           },
         },
         initialActiveOverlays: const <String>[GameScreen.topOverlayKey],

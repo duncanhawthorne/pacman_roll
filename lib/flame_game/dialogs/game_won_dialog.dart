@@ -36,6 +36,7 @@ class GameWonDialog extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final bool showNextButton = game.level.number + 1 <= Levels.maxLevel;
+    final String? fastSummary = game.fastRunner.resultSummary;
     return popupDialog(
       children: <Widget>[
         titleText(text: 'Complete'),
@@ -45,6 +46,18 @@ class GameWonDialog extends StatelessWidget {
             style: textStyleBody,
           ),
         ),
+        if (fastSummary != null)
+          bodyWidget(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 160),
+              child: SingleChildScrollView(
+                child: Text(
+                  fastSummary,
+                  style: textStyleBody.copyWith(fontSize: 10),
+                ),
+              ),
+            ),
+          ),
         !FBase.firebaseOn || game.level.isTutorial
             ? const SizedBox.shrink()
             : bodyWidget(
@@ -69,6 +82,7 @@ class GameWonDialog extends StatelessWidget {
                 borderColor: showNextButton ? Palette.transp.color : null,
               ),
               onPressed: () {
+                game.fastRunner.clearResultSummary();
                 game.overlays.remove(GameScreen.wonDialogKey);
                 game.playState = PlayState.gaming;
                 game.resetAndStart();
@@ -80,9 +94,15 @@ class GameWonDialog extends StatelessWidget {
                 : TextButton(
                     style: buttonStyle(),
                     onPressed: () {
+                      game.fastRunner.clearResultSummary();
                       game.playState = PlayState.levelChooseScreen;
+                      final Uri currentUri = GoRouterState.of(context).uri;
                       context.go(
-                        '/?$levelUrlKey=${game.level.number + 1}&$mazeUrlKey=${maze.mazeId}',
+                        gameUriWithOptions(
+                          currentUri,
+                          levelNum: game.level.number + 1,
+                          mazeName: '${mazeNames[maze.mazeId]}',
+                        ).toString(),
                       );
                     },
                     child: const Text('Next', style: textStyleBody),
