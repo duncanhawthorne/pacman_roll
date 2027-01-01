@@ -19,6 +19,8 @@ part 'solver/maze_solver_grid.dart';
 part 'solver/maze_solver_logging.dart';
 part 'solver/maze_solver_macro.dart';
 part 'solver/maze_solver_micro.dart';
+part 'solver/maze_solver_micro_geometry.dart';
+part 'solver/maze_solver_micro_rollout.dart';
 part 'solver/maze_solver_opening.dart';
 part 'solver/maze_solver_pathing.dart';
 part 'solver/maze_solver_seek.dart';
@@ -109,7 +111,9 @@ class _MicroCtx {
 /// - `maze_solver_blocks.dart`: Multi-pellet sweep block planning & disconnected-line chaining.
 /// - `maze_solver_macro.dart`: Macro target selection orchestrator.
 /// - `maze_solver_seek.dart`: Velocity-compensated seek angle, turn braking, corridor herding, cage exit.
-/// - `maze_solver_micro.dart`: Short-horizon shared-gravity MPC rollout & mode selection.
+/// - `maze_solver_micro.dart`: MPC candidate generation and mode selection.
+/// - `maze_solver_micro_geometry.dart`: Portal-aware micro-simulation geometry.
+/// - `maze_solver_micro_rollout.dart`: Short-horizon shared-gravity MPC rollout.
 /// - `maze_solver_logging.dart`: Terminal telemetry logging.
 /// - `maze_solver_debug.dart`: On-board visual debug overlays.
 class MazeSolver extends BaseComponent
