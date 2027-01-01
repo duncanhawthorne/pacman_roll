@@ -96,10 +96,13 @@ final GoRouter router = GoRouter(
       },
       builder: (BuildContext context, GoRouterState state) {
         final bool fastRun =
-            kDebugMode &&
             state.uri.queryParameters[fastRunUrlKey]?.toLowerCase() == 'true';
         final bool autoSolve =
             state.uri.queryParameters[autoSolveUrlKey]?.toLowerCase() == 'true';
+        final bool showDebugOptions =
+            state.uri.queryParameters.containsKey(autoSolveUrlKey) ||
+            state.uri.queryParameters.containsKey(fastRunUrlKey) ||
+            state.uri.queryParameters.containsKey(seedUrlKey);
         MazeSolver.enabled = kDebugMode && (autoSolve || fastRun);
         final GameLevel level = _parseGameLevel(
           state.uri.queryParameters[levelUrlKey],
@@ -124,6 +127,7 @@ final GoRouter router = GoRouter(
           autoSolve: autoSolve,
           fastRun: fastRun,
           seed: state.uri.queryParameters[seedUrlKey],
+          showDebugOptions: showDebugOptions,
         );
       },
     ),

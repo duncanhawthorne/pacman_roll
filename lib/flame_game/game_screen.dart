@@ -36,6 +36,7 @@ class GameScreen extends StatefulWidget {
     this.autoSolve = false,
     this.fastRun = false,
     this.seed,
+    this.showDebugOptions = false,
     super.key,
   });
 
@@ -53,6 +54,9 @@ class GameScreen extends StatefulWidget {
 
   /// Optional fast-runner seed, or `all` for the standard seed batch.
   final String? seed;
+
+  /// Whether debug controls were explicitly requested through the URL.
+  final bool showDebugOptions;
 
   static const String loseDialogKey = 'lose_dialog';
   static const String wonDialogKey = 'won_dialog';
@@ -217,6 +221,7 @@ class _GameScreenState extends State<GameScreen> {
               autoSolve: widget.autoSolve,
               fastRun: widget.fastRun,
               seed: widget.seed,
+              showDebugOptions: widget.showDebugOptions,
             );
           },
           GameScreen.tutorialDialogKey: (BuildContext context, CustomGame g) {

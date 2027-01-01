@@ -28,6 +28,7 @@ class LevelChooseDialog extends StatefulWidget {
     required this.autoSolve,
     required this.fastRun,
     required this.seed,
+    required this.showDebugOptions,
   });
 
   /// The level configuration for the current game session.
@@ -38,6 +39,7 @@ class LevelChooseDialog extends StatefulWidget {
   final bool autoSolve;
   final bool fastRun;
   final String? seed;
+  final bool showDebugOptions;
 
   @override
   State<LevelChooseDialog> createState() => _LevelChooseDialogState();
@@ -45,17 +47,21 @@ class LevelChooseDialog extends StatefulWidget {
 
 class _LevelChooseDialogState extends State<LevelChooseDialog> {
   late final TextEditingController _seedController;
+  late bool _showDebugOptions;
   String? _seedError;
 
   @override
   void initState() {
     super.initState();
     _seedController = TextEditingController(text: widget.seed ?? '');
+    _showDebugOptions = kDebugMode || widget.showDebugOptions;
   }
 
   @override
   void didUpdateWidget(covariant LevelChooseDialog oldWidget) {
     super.didUpdateWidget(oldWidget);
+    _showDebugOptions =
+        _showDebugOptions || kDebugMode || widget.showDebugOptions;
     if (widget.seed != oldWidget.seed &&
         _seedController.text != (widget.seed ?? '')) {
       _seedController.text = widget.seed ?? '';
@@ -150,7 +156,7 @@ class _LevelChooseDialogState extends State<LevelChooseDialog> {
             ...<Widget>[
               levelSelector(context, game),
               mazeSelector(context, game),
-              if (kDebugMode) ...<Widget>[
+              if (_showDebugOptions) ...<Widget>[
                 _debugOptions(context, fastRunning),
                 SizedBox(
                   width: 240,
