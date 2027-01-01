@@ -99,12 +99,15 @@ class _LevelChooseDialogState extends State<LevelChooseDialog> {
         queryParameters[fastRunUrlKey]?.toLowerCase() == 'true';
     final bool autoSolve =
         queryParameters[autoSolveUrlKey]?.toLowerCase() == 'true';
+    final int levelNum =
+        int.tryParse(queryParameters[levelUrlKey] ?? '') ??
+        widget.game.level.number;
 
     if (fastRun) {
       final String seedText = _seedController.text.trim();
       final bool allSeeds = seedText.toLowerCase() == 'all';
       final int? forcedSeed = seedText.isEmpty
-          ? defaultSolverSeed(widget.game.level.number)
+          ? defaultSolverSeed(levelNum)
           : (allSeeds ? null : int.tryParse(seedText));
       if (forcedSeed == null && !allSeeds) {
         setState(() => _seedError = 'Enter an integer seed or "all".');
@@ -113,7 +116,7 @@ class _LevelChooseDialogState extends State<LevelChooseDialog> {
       setState(() => _seedError = null);
       unawaited(
         widget.game.fastRunner.start(
-          levelNum: widget.game.level.number,
+          levelNum: levelNum,
           forcedSeed: forcedSeed,
           runs: allSeeds ? 10 : 1,
         ),
@@ -124,7 +127,7 @@ class _LevelChooseDialogState extends State<LevelChooseDialog> {
     if (autoSolve) {
       final String seedText = _seedController.text.trim();
       final int? seed = seedText.isEmpty
-          ? defaultSolverSeed(widget.game.level.number)
+          ? defaultSolverSeed(levelNum)
           : int.tryParse(seedText);
       if (seed == null) {
         setState(
@@ -135,7 +138,7 @@ class _LevelChooseDialogState extends State<LevelChooseDialog> {
       }
       unawaited(
         widget.game.fastRunner.startAutoSolve(
-          levelNum: widget.game.level.number,
+          levelNum: levelNum,
           seed: seed,
         ),
       );
@@ -144,6 +147,10 @@ class _LevelChooseDialogState extends State<LevelChooseDialog> {
 
     setState(() => _seedError = null);
     widget.game.fastRunner.clearResultSummary();
+    if (widget.game.level.number != levelNum) {
+      unawaited(widget.game.fastRunner.resetGame(levelNum: levelNum));
+      return;
+    }
     widget.game.overlays.remove(GameScreen.startDialogKey);
     widget.game.playState = PlayState.gaming;
   }
@@ -230,9 +237,14 @@ class _LevelChooseDialogState extends State<LevelChooseDialog> {
                           _startPlay(context);
                         } else {
                           game.overlays.remove(GameScreen.startDialogKey);
+                          final int levelNum =
+                              int.tryParse(
+                                queryParameters[levelUrlKey] ?? '',
+                              ) ??
+                              game.level.number;
                           unawaited(
                             game.fastRunner.resetGame(
-                              levelNum: game.level.number,
+                              levelNum: levelNum,
                             ),
                           );
                         }

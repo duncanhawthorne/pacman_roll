@@ -121,9 +121,14 @@ class _GameScreenState extends State<GameScreen> {
 
     // Step 3: Instantiate and mount a brand-new CustomGame on the target level.
     final GameLevel targetLevel = levels.getLevel(levelNum);
-    final int targetMazeId = (maze.isTutorial || isMiniTestMazeId(maze.mazeId))
-        ? Maze.defaultMazeId
-        : maze.mazeId;
+    final int targetMazeId;
+    if (isMiniTestMazeId(levelNum)) {
+      targetMazeId = levelNum;
+    } else if (maze.isTutorial || isMiniTestMazeId(maze.mazeId)) {
+      targetMazeId = Maze.defaultMazeId;
+    } else {
+      targetMazeId = maze.mazeId;
+    }
     if (!mounted) {
       throw StateError('GameScreen unmounted during fast test rebuild.');
     }
