@@ -124,6 +124,8 @@ class _GameScreenState extends State<GameScreen> {
     final int targetMazeId;
     if (isMiniTestMazeId(levelNum)) {
       targetMazeId = levelNum;
+    } else if (targetLevel.isTutorial) {
+      targetMazeId = Maze.tutorialMazeId;
     } else if (maze.isTutorial || isMiniTestMazeId(maze.mazeId)) {
       targetMazeId = Maze.defaultMazeId;
     } else {
