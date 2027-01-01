@@ -139,15 +139,40 @@ class DragRotation extends BaseComponent with HasGameRef<CustomGame> {
   static bool get _kRotatingCamera =>
       !kDebugMode || !MazeSolver.enabled || solverCameraRotationEnabled;
 
+  static const double _solverCameraSmoothingSeconds = 0.36;
+
+  bool get _smoothSolverCamera =>
+      kDebugMode && MazeSolver.enabled && solverCameraRotationEnabled;
+
   /// Gets the current camera (maze) angle.
-  double get _cameraAngle =>
-      _kRotatingCamera ? game.camera.viewfinder.angle : _debugFakeAngle;
+  double get _cameraAngle => _smoothSolverCamera
+      ? _solverCameraAngle
+      : (_kRotatingCamera ? game.camera.viewfinder.angle : _debugFakeAngle);
 
   /// Sets the current camera (maze) angle.
-  set _cameraAngle(double z) =>
-      _kRotatingCamera ? game.camera.viewfinder.angle = z : _debugFakeAngle = z;
+  set _cameraAngle(double z) {
+    if (_smoothSolverCamera) {
+      _solverCameraAngle = z;
+    } else if (_kRotatingCamera) {
+      game.camera.viewfinder.angle = z;
+    } else {
+      _debugFakeAngle = z;
+    }
+  }
 
   double _debugFakeAngle = 0;
+  double _solverCameraAngle = 0;
+
+  @override
+  void update(double dt) {
+    super.update(dt);
+    if (!_smoothSolverCamera || !_cameraRotatable || dt <= 0) return;
+
+    final double currentAngle = game.camera.viewfinder.angle;
+    final double difference = smallAngle(_solverCameraAngle - currentAngle);
+    final double blend = 1 - exp(-dt / _solverCameraSmoothingSeconds);
+    game.camera.viewfinder.angle = currentAngle + difference * blend;
+  }
 
   /// Sets the maze angle and updates gravity and related game state.
   void setMazeAngle(double angle, {bool noStartRegularItems = false}) {
