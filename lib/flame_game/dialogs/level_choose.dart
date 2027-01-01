@@ -92,7 +92,15 @@ class _LevelChooseDialogState extends State<LevelChooseDialog> {
   }
 
   void _startPlay(BuildContext context) {
-    if (widget.fastRun) {
+    final Map<String, String> queryParameters = GoRouterState.of(
+      context,
+    ).uri.queryParameters;
+    final bool fastRun =
+        queryParameters[fastRunUrlKey]?.toLowerCase() == 'true';
+    final bool autoSolve =
+        queryParameters[autoSolveUrlKey]?.toLowerCase() == 'true';
+
+    if (fastRun) {
       final String seedText = _seedController.text.trim();
       final bool allSeeds = seedText.toLowerCase() == 'all';
       final int? forcedSeed = seedText.isEmpty
@@ -113,7 +121,7 @@ class _LevelChooseDialogState extends State<LevelChooseDialog> {
       return;
     }
 
-    if (widget.autoSolve) {
+    if (autoSolve) {
       final String seedText = _seedController.text.trim();
       final int? seed = seedText.isEmpty
           ? defaultSolverSeed(widget.game.level.number)
@@ -125,7 +133,12 @@ class _LevelChooseDialogState extends State<LevelChooseDialog> {
         );
         return;
       }
-      unawaited(_resetAndStartWithSeed(widget.game, seed));
+      unawaited(
+        widget.game.fastRunner.startAutoSolve(
+          levelNum: widget.game.level.number,
+          seed: seed,
+        ),
+      );
       return;
     }
 
@@ -133,13 +146,6 @@ class _LevelChooseDialogState extends State<LevelChooseDialog> {
     widget.game.fastRunner.clearResultSummary();
     widget.game.overlays.remove(GameScreen.startDialogKey);
     widget.game.playState = PlayState.gaming;
-  }
-
-  Future<void> _resetAndStartWithSeed(CustomGame game, int seed) async {
-    game.fastRunner.clearResultSummary();
-    game.overlays.remove(GameScreen.startDialogKey);
-    await game.reset(deterministicSeed: seed);
-    game.playState = PlayState.gaming;
   }
 
   @override
@@ -212,10 +218,21 @@ class _LevelChooseDialogState extends State<LevelChooseDialog> {
                     TextButton(
                       style: buttonStyle(borderColor: Palette.warning.color),
                       onPressed: () {
-                        game.overlays.remove(GameScreen.startDialogKey);
-                        game
-                          ..resetAndStart()
-                          ..playState = PlayState.gaming;
+                        final Map<String, String> queryParameters =
+                            GoRouterState.of(context).uri.queryParameters;
+                        if (queryParameters[autoSolveUrlKey]?.toLowerCase() ==
+                                'true' ||
+                            queryParameters[fastRunUrlKey]?.toLowerCase() ==
+                                'true') {
+                          _startPlay(context);
+                        } else {
+                          game.overlays.remove(GameScreen.startDialogKey);
+                          unawaited(
+                            game.fastRunner.resetGame(
+                              levelNum: game.level.number,
+                            ),
+                          );
+                        }
                       },
                       child: const Text('Reset', style: textStyleBody),
                     ),

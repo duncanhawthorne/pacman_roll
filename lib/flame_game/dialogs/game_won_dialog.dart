@@ -84,14 +84,15 @@ class GameWonDialog extends StatelessWidget {
                 borderColor: showNextButton ? Palette.transp.color : null,
               ),
               onPressed: () {
-                if (game.fastRunner.resultSummary != null) {
+                if (game.fastRunner.hasLastRun) {
                   unawaited(game.fastRunner.restartLastRun());
                   return;
                 }
                 game.fastRunner.clearResultSummary();
                 game.overlays.remove(GameScreen.wonDialogKey);
-                game.playState = PlayState.gaming;
-                game.resetAndStart();
+                unawaited(
+                  game.fastRunner.resetGame(levelNum: game.level.number),
+                );
               },
               child: const Text('Retry', style: textStyleBody),
             ),

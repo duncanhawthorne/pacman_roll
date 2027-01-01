@@ -72,7 +72,7 @@ class GameScreen extends StatefulWidget {
 
 class _GameScreenState extends State<GameScreen> {
   late final SolverFastRunner _fastRunner = SolverFastRunner(
-    rebuildGame: _rebuildGameForFastTest,
+    rebuildGame: _rebuildGameForSolverRun,
   );
 
   int _gameGeneration = 0;
@@ -103,10 +103,9 @@ class _GameScreenState extends State<GameScreen> {
   }
 
   /// Completely tears down the current [CustomGame] + [CustomWorld] + Box2D
-  /// world and mounts a brand-new instance. Only called by [SolverFastRunner].
-  Future<CustomGame> _rebuildGameForFastTest({required int levelNum}) async {
-    final CustomGame? oldGame = _fastRunner.isRunning ? _currentGame : null;
-    oldGame?.prepareForTestRebuild();
+  /// world and mounts a brand-new instance for a deterministic solver run.
+  Future<CustomGame> _rebuildGameForSolverRun({required int levelNum}) async {
+    _currentGame?.prepareForTestRebuild();
 
     // Step 1: Unmount the old GameWidget so Flame runs full component removal
     // and destroys old Box2D bodies while the old world is still valid.

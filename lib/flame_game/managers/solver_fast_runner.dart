@@ -17,12 +17,14 @@ int solverSeedForRun(int levelNum, int runIndex) =>
 List<int> standardSolverSeeds(int levelNum) =>
     List<int>.generate(10, (int i) => solverSeedForRun(levelNum, i));
 
-/// Persistent controller for the debug-only in-browser fast batch runner.
+enum _LastSolverRunMode { autoSolve, fastRun }
+
+/// Persistent controller for deterministic autosolve and fast-test runs.
 ///
 /// Owned by [GameScreen] so it survives full [CustomGame] + [CustomWorld]
-/// teardown/recreation between seeded runs, keeps executing after the dialog is
-/// hidden, can be paused/stopped/reset from the top-left hamburger menu, and
-/// shows the run summary in the normal win/loss overlay when finished.
+/// teardown/recreation between seeded runs, can be paused/stopped/reset from
+/// the top-left hamburger menu, and shows fast-run summaries in the normal
+/// win/loss overlay when finished.
 class SolverFastRunner extends ChangeNotifier {
   SolverFastRunner({
     Future<CustomGame> Function({required int levelNum})? rebuildGame,
@@ -46,19 +48,69 @@ class SolverFastRunner extends ChangeNotifier {
   int? _lastLevelNum;
   int? _lastForcedSeed;
   int _lastRunCount = 1;
+  _LastSolverRunMode? _lastRunMode;
+  bool _startingAutoSolve = false;
+  int? _currentSeed;
 
   String _status = 'Ready.';
   final List<String> _results = <String>[];
   String? _resultSummary;
 
   bool get isRunning => _running;
+  bool get hasLastRun => _lastRunMode != null;
   String get status => _status;
   List<String> get results => List<String>.unmodifiable(_results);
   String? get resultSummary => _resultSummary;
 
   void clearResultSummary() {
     _resultSummary = null;
+    _lastLevelNum = null;
+    _lastForcedSeed = null;
+    _lastRunCount = 1;
+    _lastRunMode = null;
     notifyListeners();
+  }
+
+  Future<CustomGame> rebuildGame({required int levelNum}) async {
+    final Future<CustomGame> Function({required int levelNum})? rebuild =
+        _rebuildGame;
+    if (rebuild == null) {
+      final CustomGame currentGame = game..level = levels.getLevel(levelNum);
+      return currentGame;
+    }
+
+    final CustomGame rebuiltGame = await rebuild(levelNum: levelNum);
+    _game = rebuiltGame;
+    return rebuiltGame;
+  }
+
+  Future<void> resetGame({
+    required int levelNum,
+    int? deterministicSeed,
+  }) async {
+    final CustomGame game = await rebuildGame(levelNum: levelNum);
+    game.dialogs.clean();
+    game.playState = PlayState.levelChooseScreen;
+    await game.reset(deterministicSeed: deterministicSeed);
+    game.playState = PlayState.gaming;
+  }
+
+  Future<void> startAutoSolve({
+    required int levelNum,
+    required int seed,
+  }) async {
+    if (_running || _startingAutoSolve) return;
+    _startingAutoSolve = true;
+    clearResultSummary();
+    _lastRunMode = _LastSolverRunMode.autoSolve;
+    _lastLevelNum = levelNum;
+    _lastForcedSeed = seed;
+    _lastRunCount = 1;
+    try {
+      await resetGame(levelNum: levelNum, deterministicSeed: seed);
+    } finally {
+      _startingAutoSolve = false;
+    }
   }
 
   Future<void> _pumpLifecycle(CustomGame targetGame, {int steps = 10}) async {
@@ -94,6 +146,8 @@ class SolverFastRunner extends ChangeNotifier {
     _lastLevelNum = levelNum;
     _lastForcedSeed = forcedSeed;
     _lastRunCount = runs;
+    _lastRunMode = _LastSolverRunMode.fastRun;
+    _currentSeed = seeds.isEmpty ? null : seeds.first;
     _results.clear();
     _resultSummary = null;
     _status = 'Starting L$levelNum (${seeds.length} run(s))...';
@@ -115,6 +169,13 @@ class SolverFastRunner extends ChangeNotifier {
   Future<void> restartLastRun() async {
     final int? levelNum = _lastLevelNum;
     if (levelNum == null) return;
+    if (_lastRunMode == _LastSolverRunMode.autoSolve) {
+      final int? seed = _lastForcedSeed;
+      if (seed != null) {
+        await startAutoSolve(levelNum: levelNum, seed: seed);
+      }
+      return;
+    }
     if (_running) {
       _cancelRequested = true;
       _showSummaryOnFinish = false;
@@ -151,13 +212,15 @@ class SolverFastRunner extends ChangeNotifier {
     }
     final CustomGame? g = _game;
     if (g == null) return;
-    _resultSummary = null;
+    final int levelNum = g.level.number;
+    final int seed =
+        _currentSeed ?? _lastForcedSeed ?? defaultSolverSeed(levelNum);
+    clearResultSummary();
     _results.clear();
-    g.dialogs.clean();
-    await g.reset();
-    g
-      ..playState = PlayState.levelChooseScreen
-      ..playState = PlayState.gaming;
+    await resetGame(
+      levelNum: levelNum,
+      deterministicSeed: seed,
+    );
   }
 
   Future<void> _runLoop({
@@ -189,19 +252,14 @@ class SolverFastRunner extends ChangeNotifier {
         if (_cancelRequested) break;
 
         final int seed = seeds[idx];
+        _currentSeed = seed;
         _status = 'Running L$levelNum ${idx + 1}/${seeds.length} seed=$seed...';
         notifyListeners();
 
         // Tear down the previous CustomGame + CustomWorld + Box2D world and
         // bring up a completely fresh instance so every run starts identically
         // to Run 1 (worldResetCount == 1 after the single reset below).
-        CustomGame runGame;
-        if (_rebuildGame != null) {
-          runGame = await _rebuildGame(levelNum: levelNum);
-          _game = runGame;
-        } else {
-          runGame = game..level = levels.getLevel(levelNum);
-        }
+        final CustomGame runGame = await rebuildGame(levelNum: levelNum);
         if (_cancelRequested) break;
 
         // Keep Flame's engine running (isLive == true, live canvas renders!)
@@ -349,21 +407,38 @@ class SolverFastRunner extends ChangeNotifier {
       }
     } finally {
       FlameSolverAdapter.logCaptureBuffer = null;
-      _game?.fastRunnerActive = false;
-      _running = false;
-      final bool showSummary = _showSummaryOnFinish;
-      if (!showSummary) _resultSummary = null;
-      _activeRun = null;
-      notifyListeners();
-      if (showSummary) {
-        if (completed == 0) {
-          _game?.dialogs.switchTo(GameScreen.startDialogKey);
-        } else {
-          _game?.dialogs.switchTo(
-            wins == completed
-                ? GameScreen.wonDialogKey
-                : GameScreen.loseDialogKey,
+      try {
+        if (_cancelRequested &&
+            _showSummaryOnFinish &&
+            _rebuildGame != null &&
+            _lastLevelNum != null) {
+          final int seed =
+              _currentSeed ?? defaultSolverSeed(_lastLevelNum!);
+          final CustomGame resetGame = await rebuildGame(
+            levelNum: _lastLevelNum!,
           );
+          resetGame.dialogs.clean();
+          resetGame.playState = PlayState.levelChooseScreen;
+          await resetGame.reset(deterministicSeed: seed);
+          resetGame.playState = PlayState.levelChooseScreen;
+        }
+      } finally {
+        _game?.fastRunnerActive = false;
+        _running = false;
+        final bool showSummary = _showSummaryOnFinish;
+        if (!showSummary) _resultSummary = null;
+        _activeRun = null;
+        notifyListeners();
+        if (showSummary) {
+          if (completed == 0) {
+            _game?.dialogs.switchTo(GameScreen.startDialogKey);
+          } else {
+            _game?.dialogs.switchTo(
+              wins == completed
+                  ? GameScreen.wonDialogKey
+                  : GameScreen.loseDialogKey,
+            );
+          }
         }
       }
     }

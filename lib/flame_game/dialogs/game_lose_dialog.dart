@@ -49,15 +49,15 @@ class GameLoseDialog extends StatelessWidget {
             TextButton(
               style: buttonStyle(),
               onPressed: () {
-                if (game.fastRunner.resultSummary != null) {
+                if (game.fastRunner.hasLastRun) {
                   unawaited(game.fastRunner.restartLastRun());
                   return;
                 }
                 game.fastRunner.clearResultSummary();
                 game.overlays.remove(GameScreen.loseDialogKey);
-                game
-                  ..resetAndStart()
-                  ..playState = PlayState.gaming;
+                unawaited(
+                  game.fastRunner.resetGame(levelNum: game.level.number),
+                );
               },
               child: const Text('Retry', style: textStyleBody),
             ),
